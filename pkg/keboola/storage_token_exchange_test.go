@@ -364,3 +364,113 @@ func TestStorageTokenExchanger_DefaultBackOff(t *testing.T) {
 	assert.Equal(t, 100*time.Millisecond, b.NextBackOff())
 	assert.Equal(t, 200*time.Millisecond, b.NextBackOff())
 }
+
+// The resolver's refusal reaches the caller with Connection's code and message,
+// and nothing else of the body.
+func TestStorageTokenExchanger_ExposesResolverRefusal(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		body    string
+		code    string
+		message string
+		errText string
+	}{
+		"named refusal": {
+			body:    `{"error":"The identity acts through custom roles only.","code":"manage.authBridge.roleTokenScopeRequired","status":"error","secret":"leak-me"}`,
+			code:    "manage.authBridge.roleTokenScopeRequired",
+			message: "The identity acts through custom roles only.",
+			errText: "storage token exchange failed: resolver returned status 403 " +
+				"(manage.authBridge.roleTokenScopeRequired): The identity acts through custom roles only.",
+		},
+		"message key": {
+			body:    `{"message":"Not allowed."}`,
+			message: "Not allowed.",
+			errText: "storage token exchange failed: resolver returned status 403: Not allowed.",
+		},
+		"code only": {
+			body:    `{"code":"some.code"}`,
+			code:    "some.code",
+			errText: "storage token exchange failed: resolver returned status 403 (some.code)",
+		},
+		"not json": {
+			body:    `<html>forbidden</html>`,
+			errText: "storage token exchange failed: resolver returned status 403",
+		},
+		"empty": {
+			errText: "storage token exchange failed: resolver returned status 403",
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+
+			result, err := newTestExchanger(t, server).Exchange(t.Context(), "kbc_at_secret", 123)
+
+			assert.Nil(t, result)
+			exchangeErr := &StorageTokenExchangeError{}
+			require.ErrorAs(t, err, &exchangeErr)
+			assert.Equal(t, http.StatusForbidden, exchangeErr.StatusCode)
+			assert.Equal(t, tc.code, exchangeErr.Code)
+			assert.Equal(t, tc.message, exchangeErr.Message)
+			assert.Equal(t, tc.errText, exchangeErr.Error())
+			assert.NotContains(t, exchangeErr.Error(), "leak-me")
+		})
+	}
+}
+
+// The marker decodes from the payload shapes a service sees: a master token, a
+// limited token and the token of a custom role.
+func TestStorageTokenExchanger_CustomRoleTokenMarker(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		detail   string
+		isMaster bool
+		isCustom bool
+		hasAdmin bool
+	}{
+		"master token": {
+			detail:   `{"id":"1","isMasterToken":true,"isCustomRoleToken":false,"admin":{"id":7,"role":"admin"}}`,
+			isMaster: true,
+			hasAdmin: true,
+		},
+		"limited token": {
+			detail: `{"id":"2","isMasterToken":false,"isCustomRoleToken":false}`,
+		},
+		"token of a custom role": {
+			detail:   `{"id":"3","isMasterToken":false,"isCustomRoleToken":true}`,
+			isCustom: true,
+		},
+		"marker absent": {
+			detail: `{"id":"4","isMasterToken":false}`,
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"storageToken":"legacy-token","projectId":123,"tokenDetail":` + tc.detail + `}`))
+			}))
+			defer server.Close()
+
+			result, err := newTestExchanger(t, server).Exchange(t.Context(), "kbc_at_secret", 123)
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.isMaster, result.Token.IsMaster)
+			assert.Equal(t, tc.isCustom, result.Token.IsCustomRoleToken)
+			assert.Equal(t, tc.hasAdmin, result.Token.Admin != nil)
+		})
+	}
+}

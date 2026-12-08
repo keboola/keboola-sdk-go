@@ -32,7 +32,10 @@ type Token struct {
 	Expires               *iso8601.Time `json:"expires"`
 	IsExpired             bool          `json:"isExpired"`
 	IsDisabled            bool          `json:"isDisabled"`
-	Owner                 TokenOwner    `json:"owner"`
+	// IsCustomRoleToken is true for the token of an identity that acts through custom roles only:
+	// it has no admin part and no built-in project role. False for a master token and any other limited token.
+	IsCustomRoleToken bool       `json:"isCustomRoleToken"`
+	Owner             TokenOwner `json:"owner"`
 	// Organization is present in token verify and token detail responses; omitted in create, list and refresh responses.
 	Organization      *TokenOrganization `json:"organization,omitempty"`
 	Admin             *TokenAdmin        `json:"admin,omitempty"`
