@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/cenkalti/backoff/v5"
 
@@ -72,7 +73,14 @@ type StorageTokenExchangeError struct {
 	// network/transport errors or a malformed resolver response (a 200 missing
 	// storageToken/tokenDetail, or a token detail that fails to decode).
 	StatusCode int
-	err        error
+	// Code is the string code of Connection's refusal, for example
+	// "manage.authBridge.roleTokenScopeRequired". Empty when the resolver sent
+	// no parsable error body.
+	Code string
+	// Message is Connection's human-readable reason for the refusal, safe to
+	// show to the caller. Empty when the resolver sent no parsable error body.
+	Message string
+	err     error
 }
 
 func (e *StorageTokenExchangeError) Error() string {
@@ -80,7 +88,17 @@ func (e *StorageTokenExchangeError) Error() string {
 		return fmt.Sprintf("storage token exchange failed: %s", e.err)
 	}
 
-	return fmt.Sprintf("storage token exchange failed: resolver returned status %d", e.StatusCode)
+	msg := fmt.Sprintf("storage token exchange failed: resolver returned status %d", e.StatusCode)
+	switch {
+	case e.Code != "" && e.Message != "":
+		msg += fmt.Sprintf(" (%s): %s", e.Code, e.Message)
+	case e.Code != "":
+		msg += fmt.Sprintf(" (%s)", e.Code)
+	case e.Message != "":
+		msg += ": " + e.Message
+	}
+
+	return msg
 }
 
 func (e *StorageTokenExchangeError) Unwrap() error {
@@ -266,11 +284,51 @@ func (e *StorageTokenExchanger) resolveOnce(
 	}
 
 	exchangeErr := &StorageTokenExchangeError{StatusCode: statusCode, err: err}
+	exchangeErr.Code, exchangeErr.Message = parseResolverError(err)
 	if !isTransientResolverStatus(statusCode) {
 		return nil, backoff.Permanent(exchangeErr)
 	}
 
 	return nil, exchangeErr
+}
+
+// maxResolverMessageLength bounds the reason copied from a resolver error body.
+const maxResolverMessageLength = 500
+
+// parseResolverError reads Connection's error code and message from the body of
+// a failed resolver call. Only these two fields are taken, the rest of the body
+// is never exposed. A body that is not Connection's JSON error yields empty
+// strings.
+func parseResolverError(err error) (code, message string) {
+	apiErr := &management.GenericOpenAPIError{}
+	if !errors.As(err, &apiErr) {
+		return "", ""
+	}
+
+	body := struct {
+		Code    string `json:"code"`
+		Error   string `json:"error"`
+		Message string `json:"message"`
+	}{}
+	if json.Unmarshal(apiErr.Body(), &body) != nil {
+		return "", ""
+	}
+
+	message = body.Error
+	if message == "" {
+		message = body.Message
+	}
+	message = strings.TrimSpace(message)
+	if len(message) > maxResolverMessageLength {
+		// Cut at a rune boundary so a multi-byte character is never split.
+		cut := maxResolverMessageLength
+		for cut > 0 && !utf8.RuneStart(message[cut]) {
+			cut--
+		}
+		message = message[:cut]
+	}
+
+	return body.Code, message
 }
 
 // isTransientResolverStatus reports whether a failed resolver call is worth a
