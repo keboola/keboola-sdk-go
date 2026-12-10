@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/cenkalti/backoff/v5"
 
@@ -319,7 +320,12 @@ func parseResolverError(err error) (code, message string) {
 	}
 	message = strings.TrimSpace(message)
 	if len(message) > maxResolverMessageLength {
-		message = message[:maxResolverMessageLength]
+		// Cut at a rune boundary so a multi-byte character is never split.
+		cut := maxResolverMessageLength
+		for cut > 0 && !utf8.RuneStart(message[cut]) {
+			cut--
+		}
+		message = message[:cut]
 	}
 
 	return body.Code, message

@@ -6,9 +6,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -425,6 +427,32 @@ func TestStorageTokenExchanger_ExposesResolverRefusal(t *testing.T) {
 			assert.NotContains(t, exchangeErr.Error(), "leak-me")
 		})
 	}
+}
+
+// A long message is cut to at most maxResolverMessageLength bytes and the cut
+// never splits a multi-byte character.
+func TestParseResolverError_TruncatesAtRuneBoundary(t *testing.T) {
+	t.Parallel()
+
+	// 499 ASCII bytes then a 3-byte rune: byte 500 is inside the rune.
+	long := strings.Repeat("a", maxResolverMessageLength-1) + "€€"
+	body, err := json.Marshal(map[string]string{"error": long})
+	require.NoError(t, err)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write(body)
+	}))
+	defer server.Close()
+
+	_, err = newTestExchanger(t, server).Exchange(t.Context(), "kbc_at_secret", 123)
+
+	exchangeErr := &StorageTokenExchangeError{}
+	require.ErrorAs(t, err, &exchangeErr)
+	assert.True(t, utf8.ValidString(exchangeErr.Message))
+	assert.LessOrEqual(t, len(exchangeErr.Message), maxResolverMessageLength)
+	assert.Equal(t, strings.Repeat("a", maxResolverMessageLength-1), exchangeErr.Message)
 }
 
 // The marker decodes from the payload shapes a service sees: a master token, a
