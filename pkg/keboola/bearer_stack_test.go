@@ -3,7 +3,6 @@ package keboola_test
 import (
 	"context"
 	"os"
-	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -20,50 +19,44 @@ const (
 )
 
 // TestBearerStack reads from Storage, job-queue and scheduler of a real stack with a programmatic session token and
-// with a personal access token. It skips when none of its four variables is set and fails when only some are.
+// with a personal access token. Each of the two is a subtest that runs when the host, the project ID and its own
+// token are set, and skips otherwise.
 //
 // It never prints a bearer: no response is printed, and every error message goes through redact.
 func TestBearerStack(t *testing.T) {
 	t.Parallel()
 
-	values := map[string]string{}
-	var missing []string
-	for _, name := range []string{bearerHostEnv, bearerProjectEnv, bearerSessionEnv, bearerPatEnv} {
-		values[name] = strings.TrimSpace(os.Getenv(name)) //nolint:forbidigo
-		if values[name] == "" {
-			missing = append(missing, name)
-		}
-	}
-	if len(missing) == len(values) {
-		t.Skip("no bearer is given, set " + bearerHostEnv + ", " + bearerProjectEnv + ", " + bearerSessionEnv + " and " + bearerPatEnv)
-	}
-	if len(missing) > 0 {
-		sort.Strings(missing)
-		t.Fatalf("only some of the variables are set, missing: %s", strings.Join(missing, ", "))
-	}
-
-	// A token pasted into one of these would be printed with a URL or a number error.
-	for _, name := range []string{bearerHostEnv, bearerProjectEnv} {
-		if strings.Contains(values[name], "kbc_") {
-			t.Fatalf("%s holds a token", name)
-		}
-	}
-	projectID, err := strconv.Atoi(values[bearerProjectEnv])
-	if err != nil || projectID <= 0 {
-		t.Fatalf("%s is not a positive number", bearerProjectEnv)
-	}
-
-	secrets := []string{values[bearerSessionEnv], values[bearerPatEnv]}
-	redact := func(message string) string {
-		for _, secret := range secrets {
-			message = strings.ReplaceAll(message, secret, "[redacted]")
-		}
-		return message
-	}
-
-	for name, secret := range map[string]string{"session": values[bearerSessionEnv], "pat": values[bearerPatEnv]} {
+	for name, tokenEnv := range map[string]string{"session": bearerSessionEnv, "pat": bearerPatEnv} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+
+			values := map[string]string{}
+			var missing []string
+			for _, env := range []string{bearerHostEnv, bearerProjectEnv, tokenEnv} {
+				values[env] = strings.TrimSpace(os.Getenv(env)) //nolint:forbidigo
+				if values[env] == "" {
+					missing = append(missing, env)
+				}
+			}
+			if len(missing) > 0 {
+				t.Skipf("the %s bearer is not tested, not set: %s", name, strings.Join(missing, ", "))
+			}
+
+			// A token pasted into one of these would be printed with a URL or a number error.
+			for _, env := range []string{bearerHostEnv, bearerProjectEnv} {
+				if strings.Contains(values[env], "kbc_") {
+					t.Fatalf("%s holds a token", env)
+				}
+			}
+			projectID, err := strconv.Atoi(values[bearerProjectEnv])
+			if err != nil || projectID <= 0 {
+				t.Fatalf("%s is not a positive number", bearerProjectEnv)
+			}
+
+			secret := values[tokenEnv]
+			redact := func(message string) string {
+				return strings.ReplaceAll(message, secret, "[redacted]")
+			}
 			ctx := context.Background()
 			check := func(step string, err error) {
 				t.Helper()
