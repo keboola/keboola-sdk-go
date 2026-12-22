@@ -32,6 +32,11 @@ import (
 const (
 	RetryAttemptContextKey = ContextKey("retryAttempt")
 	traceAppName           = "github.com/keboola/keboola-sdk-go/v2"
+	// ProjectIDHeader names the project of a request authorized by a bearer, which is not bound to a project itself.
+	// The Client does not carry it along a redirect to another host.
+	ProjectIDHeader = "X-KBC-ProjectId"
+	// maxRedirects is the limit net/http applies when no CheckRedirect is set.
+	maxRedirects = 10
 )
 
 type ContextKey string
@@ -250,6 +255,7 @@ func (c Client) Send(ctx context.Context, reqDef request.HTTPRequest) (res *http
 		Timeout:   retryConfig.TotalRequestTimeout,
 		Transport: roundTripper{retry: retryConfig, trace: tc, wrapped: c.transport}, // wrapped transport for trace/retry
 	}
+	nativeClient.CheckRedirect = keepProjectOnTheSameHost
 	if c.noRedirects {
 		nativeClient.CheckRedirect = func(req *http.Request, _ []*http.Request) error {
 			// The redirect answer is the response that made the next request.
@@ -301,6 +307,21 @@ func (c Client) Send(ctx context.Context, reqDef request.HTTPRequest) (res *http
 	}
 
 	return res, result, err
+}
+
+// keepProjectOnTheSameHost is the CheckRedirect of a Client that follows redirects. net/http copies the headers of
+// the first request to every next one, and of those it drops only the credentials it knows itself.
+func keepProjectOnTheSameHost(req *http.Request, via []*http.Request) error {
+	if len(via) >= maxRedirects {
+		return fmt.Errorf("stopped after %d redirects", maxRedirects)
+	}
+
+	first := via[0].URL
+	if req.URL.Host != first.Host || (first.Scheme == "https" && req.URL.Scheme != "https") {
+		req.Header.Del(ProjectIDHeader)
+	}
+
+	return nil
 }
 
 func requestBody(r request.HTTPRequest) (io.ReadCloser, error) {
