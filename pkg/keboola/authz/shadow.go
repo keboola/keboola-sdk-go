@@ -2,9 +2,10 @@ package authz
 
 import (
 	"context"
+	"slices"
 )
 
-// Outcome of a comparison in Shadow worth recording.
+// Outcome is what a Comparison records.
 type Outcome string
 
 const (
@@ -14,9 +15,16 @@ const (
 	OutcomeNoAnswer Outcome = "noAnswer"
 	// OutcomeSkipped means no call was made, too many of them were running.
 	OutcomeSkipped Outcome = "skipped"
+	// OutcomeEnforcedInShadow means Connection holds the project for enforced
+	// while the features the service has say Shadow, so the rule still decides
+	// where the answer should. It is recorded also when both agree.
+	OutcomeEnforcedInShadow Outcome = "enforcedInShadow"
+	// OutcomeSwitchedOff means the rule decided in a project past Legacy,
+	// because the check is switched off.
+	OutcomeSwitchedOff Outcome = "switchedOff"
 )
 
-// Comparison is a record of Shadow. It holds no credential.
+// Comparison is a record about one check. It holds no credential.
 type Comparison struct {
 	Outcome     Outcome
 	ProjectID   int
@@ -25,18 +33,20 @@ type Comparison struct {
 	ComponentID string
 	// RuleAllowed is the decision of the rule of the service, which applied.
 	RuleAllowed bool
-	// ConnectionAllowed and DeniedBy are set with OutcomeDifference.
+	// ConnectionAllowed and DeniedBy are set with OutcomeDifference and
+	// OutcomeEnforcedInShadow.
 	ConnectionAllowed bool
 	DeniedBy          string
 	// Err is set with OutcomeNoAnswer.
 	Err error
 }
 
-// Recorder receives the comparisons which found something. A comparison whose
-// sides agree is not recorded.
+// Recorder receives the comparisons which found something. A comparison of
+// Shadow whose sides agree is not recorded.
 //
-// It is called concurrently, with OutcomeSkipped from the request itself, so it
-// must be safe for that and quick.
+// It is called concurrently, and with OutcomeSkipped and OutcomeSwitchedOff
+// from the request itself, which waits for it. It must be safe for that and
+// quick.
 type Recorder interface {
 	RecordAuthzComparison(ctx context.Context, comparison Comparison)
 }
@@ -49,25 +59,40 @@ func (f RecorderFunc) RecordAuthzComparison(ctx context.Context, comparison Comp
 	f(ctx, comparison)
 }
 
-// compare asks Connection in the background, so the request neither waits nor
-// fails because of the comparison.
-func (c *Client) compare(ctx context.Context, subject Subject, check Check, ruleAllowed bool) {
-	ctx = context.WithoutCancel(ctx)
-	comparison := Comparison{
+func newComparison(subject Subject, check Check, ruleAllowed bool) Comparison {
+	return Comparison{
 		ProjectID:   subject.ProjectID,
 		Action:      check.Action,
 		Branch:      check.BranchID,
 		ComponentID: check.ComponentID,
 		RuleAllowed: ruleAllowed,
 	}
+}
 
-	if c.start(func() { c.runComparison(ctx, subject, check, comparison) }) {
+// record gives a comparison to the Recorder. A panic of the Recorder stays here.
+func (c *Client) record(ctx context.Context, comparison Comparison) {
+	defer ignorePanic()
+	c.recorder.RecordAuthzComparison(ctx, comparison)
+}
+
+// compare asks Connection in the background, so the request neither waits for
+// the call nor fails because of it.
+func (c *Client) compare(ctx context.Context, subject Subject, checks []Check, decisions []Decision) {
+	ctx = context.WithoutCancel(ctx)
+	checks = slices.Clone(checks)
+	comparisons := make([]Comparison, len(checks))
+	for i, check := range checks {
+		comparisons[i] = newComparison(subject, check, decisions[i].Allowed)
+	}
+
+	if c.start(func() { c.runComparison(ctx, subject, checks, comparisons) }) {
 		return
 	}
 
-	defer ignorePanic()
-	comparison.Outcome = OutcomeSkipped
-	c.recorder.RecordAuthzComparison(ctx, comparison)
+	for _, comparison := range comparisons {
+		comparison.Outcome = OutcomeSkipped
+		c.record(ctx, comparison)
+	}
 }
 
 // start runs a comparison in the background. It returns false if too many are
@@ -95,25 +120,29 @@ func (c *Client) start(comparison func()) bool {
 	}
 }
 
-func (c *Client) runComparison(ctx context.Context, subject Subject, check Check, comparison Comparison) {
-	var result answer
-	request, err := newRequest(subject, []Check{check})
-	if err == nil {
-		result, err = c.call(ctx, subject.Credential, request, c.shadowTimeout)
-	}
+func (c *Client) runComparison(ctx context.Context, subject Subject, checks []Check, comparisons []Comparison) {
+	results, enforced, err := c.ask(ctx, subject, checks, c.shadowTimeout, false)
 
-	switch {
-	case err != nil:
-		comparison.Outcome, comparison.Err = OutcomeNoAnswer, err
-	case result.results[0].Allowed != comparison.RuleAllowed:
-		comparison.Outcome = OutcomeDifference
-		comparison.ConnectionAllowed = result.results[0].Allowed
-		comparison.DeniedBy = result.results[0].DeniedBy
-	default:
-		return
-	}
+	for i, comparison := range comparisons {
+		if err != nil {
+			comparison.Outcome, comparison.Err = OutcomeNoAnswer, err
+			c.record(ctx, comparison)
 
-	c.recorder.RecordAuthzComparison(ctx, comparison)
+			continue
+		}
+
+		switch {
+		case enforced:
+			comparison.Outcome = OutcomeEnforcedInShadow
+		case results[i].Allowed != comparison.RuleAllowed:
+			comparison.Outcome = OutcomeDifference
+		default:
+			continue
+		}
+
+		comparison.ConnectionAllowed, comparison.DeniedBy = results[i].Allowed, results[i].DeniedBy
+		c.record(ctx, comparison)
+	}
 }
 
 // ignorePanic keeps a comparison from ending the process of the service.

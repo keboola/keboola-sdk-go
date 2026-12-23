@@ -64,6 +64,10 @@ type AuthzCheck struct {
 	Action      string      `json:"action"`
 	BranchID    AuthzBranch `json:"branchId,omitzero"`
 	ComponentID string      `json:"componentId,omitempty"`
+	// StoredBranch says that the service read BranchID from an object it keeps,
+	// so that a branch which is gone is judged as a development one. Never set it
+	// for an id which the caller chose, and never from input of a request.
+	StoredBranch bool `json:"storedBranch,omitempty"`
 }
 
 // AuthzCheckRequest is the JSON body of the check.
@@ -88,6 +92,10 @@ type AuthzCheckResponse struct {
 	Enforced        *bool              `json:"enforced"`
 	Results         []AuthzCheckResult `json:"results"`
 }
+
+// maxAuthzAnswerBytes bounds the answer which is read. The longest one a stack
+// gives by default, 100 results, is below 20 kB.
+const maxAuthzAnswerBytes = 1 << 20
 
 // ApiAuthzCheckRequest is the builder of a check call.
 type ApiAuthzCheckRequest struct {
@@ -153,11 +161,14 @@ func (a *AuthzAPIService) CheckExecute(r ApiAuthzCheckRequest) (*AuthzCheckRespo
 		return nil, httpResponse, err
 	}
 
-	body, err := io.ReadAll(httpResponse.Body)
+	body, err := io.ReadAll(io.LimitReader(httpResponse.Body, maxAuthzAnswerBytes+1))
 	_ = httpResponse.Body.Close()
 	httpResponse.Body = io.NopCloser(bytes.NewBuffer(body))
 	if err != nil {
 		return nil, httpResponse, err
+	}
+	if len(body) > maxAuthzAnswerBytes {
+		return nil, httpResponse, &GenericOpenAPIError{error: "the answer is too large"}
 	}
 
 	if httpResponse.StatusCode >= 300 {

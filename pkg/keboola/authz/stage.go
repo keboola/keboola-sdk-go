@@ -11,7 +11,7 @@
 //	Enforced   Connection           yes, no answer is an error, never the rule
 //
 // A service which has the check switched off uses Disabled instead, where the
-// rule decides at every stage.
+// rule decides at every stage and every such decision past Legacy is recorded.
 //
 // A refusal is a Decision which is not allowed. No answer is ErrUnavailable
 // (HTTP 503) and a credential which Connection does not accept is

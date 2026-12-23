@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola/management"
 )
@@ -62,6 +63,52 @@ const (
 	ActionBillingCreditTopUp      = "billing:credit:topUp"
 )
 
+// Credential holds the credential of a user. No textual form shows it, also not
+// that of a struct which holds it in a private field: fmt calls no method there,
+// but it does not follow the pointer either.
+type Credential struct {
+	value *string
+}
+
+// NewCredential wraps the credential a service received.
+func NewCredential(value string) Credential {
+	return Credential{value: &value}
+}
+
+func (c Credential) reveal() string {
+	if c.value == nil {
+		return ""
+	}
+
+	return *c.value
+}
+
+func (c Credential) isEmpty() bool {
+	return strings.TrimSpace(c.reveal()) == ""
+}
+
+const redacted = "[redacted]"
+
+// String implements fmt.Stringer.
+func (c Credential) String() string {
+	return redacted
+}
+
+// GoString implements fmt.GoStringer.
+func (c Credential) GoString() string {
+	return redacted
+}
+
+// MarshalJSON implements json.Marshaler.
+func (c Credential) MarshalJSON() ([]byte, error) {
+	return json.Marshal(redacted)
+}
+
+// LogValue implements slog.LogValuer.
+func (c Credential) LogValue() slog.Value {
+	return slog.StringValue(redacted)
+}
+
 // Subject is the user a question is about.
 //
 // Credential is the credential the service received with the request, of
@@ -69,11 +116,9 @@ const (
 // access token or a user-context assertion. It is not a token which the service
 // obtained in exchange for it. A raw Kubernetes token of a pod must never be
 // put here: send the assertion obtained for the pod.
-//
-// The credential is left out of every textual form of a Subject.
 type Subject struct {
 	ProjectID  int
-	Credential string
+	Credential Credential
 	// ClientIP is the address of the end user as the service sees it, behind its
 	// trusted proxies. It is not the address of a calling service.
 	ClientIP string

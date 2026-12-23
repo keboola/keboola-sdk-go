@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -23,6 +24,10 @@ const (
 	decisionDeny  = "deny"
 )
 
+// remoteValue is what a code, an id or a reason of Connection may look like to
+// be kept. Anything else could carry a secret or break a line of a log.
+var remoteValue = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
+
 // Config of a Client. Every field without a note is required.
 type Config struct {
 	// ConnectionURL is the address of Connection, for example the internal one
@@ -31,12 +36,13 @@ type Config struct {
 	// ServiceAccountTokenPath is the projected Kubernetes ServiceAccount token
 	// of the service. Empty means management.DefaultServiceAccountTokenPath.
 	ServiceAccountTokenPath string
-	// HTTPClient is optional. It is copied, and the copy follows no redirect.
+	// HTTPClient is optional. It is copied, and the copy follows no redirect and
+	// keeps no cookies.
 	HTTPClient *http.Client
 	// Timeout bounds one attempt of a call whose answer decides. Such a call is
 	// tried twice on a timeout, a failure of the transport or HTTP 503.
 	Timeout time.Duration
-	// ShadowTimeout bounds a comparison. It is tried once.
+	// ShadowTimeout bounds one call of a comparison. It is tried once.
 	ShadowTimeout time.Duration
 	// ShadowConcurrency is the number of comparisons which may run at once. A
 	// comparison above it is skipped and recorded as such.
@@ -60,9 +66,14 @@ type Client struct {
 }
 
 // Disabled is the Client of a service which has the check switched off: the
-// rule of the service decides at every stage and no call is made.
-func Disabled() *Client {
-	return &Client{disabled: true}
+// rule of the service decides at every stage and no call is made. A decision of
+// the rule in a project past Legacy is recorded as OutcomeSwitchedOff.
+func Disabled(recorder Recorder) (*Client, error) {
+	if recorder == nil {
+		return nil, errors.New("authz: Recorder is required")
+	}
+
+	return &Client{disabled: true, recorder: recorder}, nil
 }
 
 // NewClient validates the config and creates a Client.
@@ -85,12 +96,14 @@ func NewClient(cfg Config) (*Client, error) {
 	}
 
 	// The credential of the user and the identity of the service are headers
-	// which the HTTP client would carry along to the target of a redirect.
+	// which the HTTP client would carry along to the target of a redirect. A
+	// cookie jar would carry what one answer set into the question of another user.
 	httpClient := &http.Client{}
 	if cfg.HTTPClient != nil {
 		clientCopy := *cfg.HTTPClient
 		httpClient = &clientCopy
 	}
+	httpClient.Jar = nil
 	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
@@ -126,17 +139,19 @@ const (
 	SourceConnection
 )
 
-// Question is one action of one request.
+// Question is what one request wants to do.
 type Question struct {
 	// ProjectFeatures are the features of the project of the request.
 	ProjectFeatures []string
 	Subject         Subject
-	Check           Check
-	// Rule is the rule of the service. It is not called in an enforced project.
-	Rule func() bool
+	// Checks are the actions of the request, at least one.
+	Checks []Check
+	// Rule is the rule of the service for one check. It is not called where
+	// Connection decides.
+	Rule func(Check) bool
 }
 
-// Decision on a Question.
+// Decision on one check of a Question.
 type Decision struct {
 	Allowed bool
 	// DeniedBy is the reason of a refusal by Connection, for logs. It may hold
@@ -145,36 +160,50 @@ type Decision struct {
 	Source   Source
 }
 
-// Decide answers a Question according to the stage of the project.
+// Decide answers a Question according to the stage of the project, one Decision
+// per check in their order.
 //
 // An error matches ErrUnavailable or ErrSubjectInvalid, except for a Question
-// without a Rule. The Decision which comes with an error refuses.
-func (c *Client) Decide(ctx context.Context, q Question) (Decision, error) {
+// without a Rule. The Decisions which come with an error all refuse.
+func (c *Client) Decide(ctx context.Context, q Question) ([]Decision, error) {
 	if q.Rule == nil {
-		return Decision{}, errors.New("authz: Question.Rule is required")
+		return nil, errors.New("authz: Question.Rule is required")
+	}
+	if len(q.Checks) == 0 {
+		return nil, unavailable("there is nothing to ask")
 	}
 
 	stage := StageOf(q.ProjectFeatures)
-	if c.disabled {
-		stage = StageLegacy
-	}
+	decisions := make([]Decision, len(q.Checks))
 
-	switch stage {
-	case StageEnforced:
-		results, err := c.Ask(ctx, q.Subject, []Check{q.Check})
-		if err != nil {
-			return Decision{Source: SourceConnection}, err
+	if stage == StageEnforced && !c.disabled {
+		results, err := c.Ask(ctx, q.Subject, q.Checks)
+		for i := range decisions {
+			decisions[i].Source = SourceConnection
+			if err == nil {
+				decisions[i].Allowed, decisions[i].DeniedBy = results[i].Allowed, results[i].DeniedBy
+			}
 		}
 
-		return Decision{Allowed: results[0].Allowed, DeniedBy: results[0].DeniedBy, Source: SourceConnection}, nil
-	case StageShadow:
-		allowed := q.Rule()
-		c.compare(ctx, q.Subject, q.Check, allowed)
-
-		return Decision{Allowed: allowed, Source: SourceRule}, nil
-	default:
-		return Decision{Allowed: q.Rule(), Source: SourceRule}, nil
+		return decisions, err
 	}
+
+	for i, check := range q.Checks {
+		decisions[i] = Decision{Allowed: q.Rule(check), Source: SourceRule}
+	}
+
+	switch {
+	case c.disabled && stage != StageLegacy:
+		for i, check := range q.Checks {
+			comparison := newComparison(q.Subject, check, decisions[i].Allowed)
+			comparison.Outcome = OutcomeSwitchedOff
+			c.record(ctx, comparison)
+		}
+	case !c.disabled && stage == StageShadow:
+		c.compare(ctx, q.Subject, q.Checks, decisions)
+	}
+
+	return decisions, nil
 }
 
 // Result is the answer to one check.
@@ -186,44 +215,56 @@ type Result struct {
 
 // Ask asks Connection about checks of a project whose stage is enforced, one
 // Result per check in their order. Every check is answered or an error is
-// returned. Decide is the way to ask where the stage is not known.
+// returned. Decide is the way to ask where the stage is not known. A Client
+// which is switched off answers nothing.
 func (c *Client) Ask(ctx context.Context, subject Subject, checks []Check) ([]Result, error) {
 	if c.disabled {
 		return nil, unavailable("the check is switched off")
 	}
 
+	results, _, err := c.ask(ctx, subject, checks, c.timeout, true)
+
+	return results, err
+}
+
+// ask splits the checks into calls. A call whose answer decides is repeated
+// once and must be enforced; a comparison reports whether any part was.
+func (c *Client) ask(
+	ctx context.Context, subject Subject, checks []Check, timeout time.Duration, deciding bool,
+) ([]Result, bool, error) {
 	request, err := newRequest(subject, checks)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
+	enforced := false
 	results := make([]Result, 0, len(checks))
 	for chunk := range slices.Chunk(checks, maxChecksPerCall) {
 		request.Checks = chunk
-		answer, err := c.call(ctx, subject.Credential, request, c.timeout)
-		if isRetryable(ctx, err) {
-			answer, err = c.call(ctx, subject.Credential, request, c.timeout)
+		answer, err := c.call(ctx, subject.Credential, request, timeout)
+		if deciding && isRetryable(ctx, err) {
+			answer, err = c.call(ctx, subject.Credential, request, timeout)
 		}
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 
 		// An answer for comparison only says that Connection does not hold the
 		// project for enforced.
-		if !answer.enforced {
-			return nil, unavailable("the answer is not enforced")
+		if deciding && !answer.enforced {
+			return nil, false, unavailable("the answer is not enforced")
 		}
 
+		enforced = enforced || answer.enforced
 		results = append(results, answer.results...)
 	}
 
-	return results, nil
+	return results, enforced, nil
 }
 
 // newRequest validates what can be validated without Connection.
 func newRequest(subject Subject, checks []Check) (management.AuthzCheckRequest, error) {
 	request := management.AuthzCheckRequest{ProjectID: subject.ProjectID, ClientIP: subject.ClientIP, Checks: checks}
-
 	if subject.ReceivedAssertion {
 		// The service sees the address of the service which called it, not the
 		// one of the user. Connection holds the address of the assertion.
@@ -235,7 +276,7 @@ func newRequest(subject Subject, checks []Check) (management.AuthzCheckRequest, 
 		return request, unavailable("there is nothing to ask")
 	case subject.ProjectID <= 0:
 		return request, unavailable("the project is missing")
-	case strings.TrimSpace(subject.Credential) == "":
+	case subject.Credential.isEmpty():
 		return request, unavailable("there is no credential to ask about")
 	case request.ClientIP == "" && !subject.ReceivedAssertion:
 		return request, unavailable("the address of the user is missing")
@@ -257,12 +298,13 @@ type answer struct {
 
 // call makes one attempt and checks that the answer fits the question.
 func (c *Client) call(
-	ctx context.Context, credential string, request management.AuthzCheckRequest, timeout time.Duration,
+	ctx context.Context, credential Credential, request management.AuthzCheckRequest, timeout time.Duration,
 ) (answer, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	response, httpResponse, err := c.api.Check(ctx).SubjectToken(credential).AuthzCheckRequest(request).Execute()
+	response, httpResponse, err := c.api.Check(ctx).
+		SubjectToken(credential.reveal()).AuthzCheckRequest(request).Execute()
 	if httpResponse != nil && httpResponse.Body != nil {
 		defer func() { _ = httpResponse.Body.Close() }()
 	}
@@ -276,7 +318,7 @@ func (c *Client) call(
 	case status == 0:
 		return answer{}, &Error{kind: ErrUnavailable, reason: "no answer", cause: err}
 	case status != http.StatusOK:
-		return answer{}, statusError(status, err)
+		return answer{}, statusError(status, err, credential)
 	case err != nil:
 		out := &Error{kind: ErrUnavailable, reason: "the answer cannot be read", Status: status}
 		// The message of a decoding error can quote the body, only a failure of
@@ -298,17 +340,30 @@ func (c *Client) call(
 			return answer{}, &Error{kind: ErrUnavailable, reason: "the answer does not fit the question", Status: status}
 		}
 
-		results[i] = Result{Action: result.Action, Allowed: result.Decision == decisionAllow}
+		results[i] = Result{Action: request.Checks[i].Action, Allowed: result.Decision == decisionAllow}
 		if !results[i].Allowed {
-			results[i].DeniedBy = result.DeniedBy
+			results[i].DeniedBy = keep(result.DeniedBy, credential)
 		}
 	}
 
 	return answer{enforced: *response.Enforced, results: results}, nil
 }
 
+// keep returns a value of Connection which is safe to log, otherwise nothing.
+func keep(value string, credential Credential) string {
+	secret := strings.TrimSpace(credential.reveal())
+	if scheme, rest, ok := strings.Cut(secret, " "); ok && strings.EqualFold(scheme, "bearer") {
+		secret = strings.TrimSpace(rest)
+	}
+	if !remoteValue.MatchString(value) || (secret != "" && strings.Contains(value, secret)) {
+		return ""
+	}
+
+	return value
+}
+
 // statusError maps an answer which is not HTTP 200 by its status and code.
-func statusError(status int, err error) *Error {
+func statusError(status int, err error, credential Credential) *Error {
 	out := &Error{kind: ErrUnavailable, Status: status}
 
 	var apiErr *management.GenericOpenAPIError
@@ -318,7 +373,7 @@ func statusError(status int, err error) *Error {
 			ExceptionID string `json:"exceptionId"`
 		}
 		if json.Unmarshal(apiErr.Body(), &body) == nil {
-			out.Code, out.ExceptionID = body.Code, body.ExceptionID
+			out.Code, out.ExceptionID = keep(body.Code, credential), keep(body.ExceptionID, credential)
 		}
 	}
 
