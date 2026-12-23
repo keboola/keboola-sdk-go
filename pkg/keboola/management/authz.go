@@ -1,0 +1,173 @@
+// Hand-written companion to the generated client — not produced by
+// openapi-generator, keep when regenerating.
+package management
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+)
+
+// AuthzAPIService handles Connection's internal authorization check.
+//
+// The endpoint requires internal Kubernetes ServiceAccount authentication
+// with the internal:authz:check scope — build the client with
+// NewAPIClientWithAuth and a KeboolaServiceAccountAuth.
+//
+// This is the transport only. Package pkg/keboola/authz decides what an answer,
+// or the lack of one, means; services use that package.
+type AuthzAPIService service
+
+// AuthzAPI returns the hand-written authorization service for this client.
+func (c *APIClient) AuthzAPI() *AuthzAPIService {
+	return &AuthzAPIService{client: c}
+}
+
+// AuthzBranch names a branch either by its id or as the default one.
+// The zero value names no branch and is left out of the request.
+type AuthzBranch struct {
+	id        int
+	isDefault bool
+}
+
+// AuthzDefaultBranch is the default branch of the project.
+func AuthzDefaultBranch() AuthzBranch {
+	return AuthzBranch{isDefault: true}
+}
+
+// AuthzBranchID is the branch with the given id.
+func AuthzBranchID(id int) AuthzBranch {
+	return AuthzBranch{id: id}
+}
+
+// IsZero reports that no branch is named.
+func (b AuthzBranch) IsZero() bool {
+	return b == AuthzBranch{}
+}
+
+// MarshalJSON writes the branch id as a number and the default branch as "default".
+func (b AuthzBranch) MarshalJSON() ([]byte, error) {
+	if b.isDefault {
+		return []byte(`"default"`), nil
+	}
+
+	return []byte(strconv.Itoa(b.id)), nil
+}
+
+// AuthzCheck asks about one action. Which of the other fields an action takes
+// is fixed by the action.
+type AuthzCheck struct {
+	Action      string      `json:"action"`
+	BranchID    AuthzBranch `json:"branchId,omitzero"`
+	ComponentID string      `json:"componentId,omitempty"`
+}
+
+// AuthzCheckRequest is the JSON body of the check.
+type AuthzCheckRequest struct {
+	ProjectID int `json:"projectId"`
+	// ClientIP is the address of the end user, not of the calling service.
+	ClientIP string       `json:"clientIp,omitempty"`
+	Checks   []AuthzCheck `json:"checks"`
+}
+
+// AuthzCheckResult is the answer to one check.
+type AuthzCheckResult struct {
+	Action   string `json:"action"`
+	Decision string `json:"decision"`
+	DeniedBy string `json:"deniedBy,omitempty"`
+}
+
+// AuthzCheckResponse is the answer of the check. The fields are pointers where
+// a missing value has to be told apart from a zero one.
+type AuthzCheckResponse struct {
+	CatalogRevision *int               `json:"catalogRevision"`
+	Enforced        *bool              `json:"enforced"`
+	Results         []AuthzCheckResult `json:"results"`
+}
+
+// ApiAuthzCheckRequest is the builder of a check call.
+type ApiAuthzCheckRequest struct {
+	ctx          context.Context
+	ApiService   *AuthzAPIService
+	subjectToken string
+	body         *AuthzCheckRequest
+}
+
+// SubjectToken sets the credential of the user the question is about, whatever
+// kind of credential it is. It is sent with the Bearer scheme.
+func (r ApiAuthzCheckRequest) SubjectToken(subjectToken string) ApiAuthzCheckRequest {
+	r.subjectToken = subjectToken
+	return r
+}
+
+// AuthzCheckRequest sets the JSON body.
+func (r ApiAuthzCheckRequest) AuthzCheckRequest(body AuthzCheckRequest) ApiAuthzCheckRequest {
+	r.body = &body
+	return r
+}
+
+// Execute sends the request.
+func (r ApiAuthzCheckRequest) Execute() (*AuthzCheckResponse, *http.Response, error) {
+	return r.ApiService.CheckExecute(r)
+}
+
+// Check asks whether a credential may do actions on objects of one project.
+func (a *AuthzAPIService) Check(ctx context.Context) ApiAuthzCheckRequest {
+	return ApiAuthzCheckRequest{ApiService: a, ctx: ctx}
+}
+
+// CheckExecute executes the request.
+func (a *AuthzAPIService) CheckExecute(r ApiAuthzCheckRequest) (*AuthzCheckResponse, *http.Response, error) {
+	if strings.TrimSpace(r.subjectToken) == "" {
+		return nil, nil, &GenericOpenAPIError{error: "subjectToken is required"}
+	}
+	if r.body == nil {
+		return nil, nil, &GenericOpenAPIError{error: "authzCheckRequest is required"}
+	}
+
+	basePath, err := a.client.cfg.ServerURLWithContext(r.ctx, "AuthzAPIService.Check")
+	if err != nil {
+		return nil, nil, &GenericOpenAPIError{error: err.Error()}
+	}
+
+	headerParams := map[string]string{
+		"Content-Type":     "application/json",
+		"Accept":           "application/json",
+		HeaderSubjectToken: ensureBearerScheme(r.subjectToken),
+	}
+
+	req, err := a.client.prepareRequest(
+		r.ctx, basePath+"/manage/internal/authz/check", http.MethodPost, r.body,
+		headerParams, url.Values{}, url.Values{}, []formFile{},
+	)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	httpResponse, err := a.client.callAPI(req)
+	if err != nil || httpResponse == nil {
+		return nil, httpResponse, err
+	}
+
+	body, err := io.ReadAll(httpResponse.Body)
+	_ = httpResponse.Body.Close()
+	httpResponse.Body = io.NopCloser(bytes.NewBuffer(body))
+	if err != nil {
+		return nil, httpResponse, err
+	}
+
+	if httpResponse.StatusCode >= 300 {
+		return nil, httpResponse, &GenericOpenAPIError{body: body, error: httpResponse.Status}
+	}
+
+	var returnValue *AuthzCheckResponse
+	if err := a.client.decode(&returnValue, body, httpResponse.Header.Get("Content-Type")); err != nil {
+		return nil, httpResponse, &GenericOpenAPIError{body: body, error: err.Error()}
+	}
+
+	return returnValue, httpResponse, nil
+}
