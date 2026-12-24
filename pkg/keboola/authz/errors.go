@@ -35,7 +35,10 @@ type Error struct {
 
 // Error implements the error interface.
 func (e *Error) Error() string {
-	parts := []string{e.kind.Error()}
+	var parts []string
+	if e.kind != nil {
+		parts = append(parts, e.kind.Error())
+	}
 	if e.reason != "" {
 		parts = append(parts, e.reason)
 	}
@@ -57,11 +60,14 @@ func (e *Error) Error() string {
 
 // Unwrap returns the kind of the error and, for a failure of the transport, its cause.
 func (e *Error) Unwrap() []error {
-	if e.cause == nil {
-		return []error{e.kind}
+	var errs []error
+	for _, err := range []error{e.kind, e.cause} {
+		if err != nil {
+			errs = append(errs, err)
+		}
 	}
 
-	return []error{e.kind, e.cause}
+	return errs
 }
 
 func unavailable(reason string) *Error {

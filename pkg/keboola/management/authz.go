@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
-	"strings"
 )
 
 // AuthzAPIService handles Connection's internal authorization check.
@@ -32,21 +31,29 @@ func (c *APIClient) AuthzAPI() *AuthzAPIService {
 type AuthzBranch struct {
 	id        int
 	isDefault bool
+	named     bool
 }
 
 // AuthzDefaultBranch is the default branch of the project.
 func AuthzDefaultBranch() AuthzBranch {
-	return AuthzBranch{isDefault: true}
+	return AuthzBranch{isDefault: true, named: true}
 }
 
 // AuthzBranchID is the branch with the given id.
 func AuthzBranchID(id int) AuthzBranch {
-	return AuthzBranch{id: id}
+	return AuthzBranch{id: id, named: true}
 }
 
 // IsZero reports that no branch is named.
 func (b AuthzBranch) IsZero() bool {
-	return b == AuthzBranch{}
+	return !b.named
+}
+
+// Valid reports that the value can be sent: no branch, the default one or a
+// positive id. AuthzBranchID of another number names a branch which is none, and
+// it is not dropped, so that the question never turns into one about the project.
+func (b AuthzBranch) Valid() bool {
+	return !b.named || b.isDefault || b.id > 0
 }
 
 // MarshalJSON writes the branch id as a number and the default branch as "default".
@@ -130,7 +137,7 @@ func (a *AuthzAPIService) Check(ctx context.Context) ApiAuthzCheckRequest {
 
 // CheckExecute executes the request.
 func (a *AuthzAPIService) CheckExecute(r ApiAuthzCheckRequest) (*AuthzCheckResponse, *http.Response, error) {
-	if strings.TrimSpace(r.subjectToken) == "" {
+	if BearerValue(r.subjectToken) == "" {
 		return nil, nil, &GenericOpenAPIError{error: "subjectToken is required"}
 	}
 	if r.body == nil {

@@ -2,9 +2,7 @@ package authz
 
 import (
 	"encoding/json"
-	"fmt"
 	"log/slog"
-	"strings"
 
 	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola/management"
 )
@@ -84,7 +82,7 @@ func (c Credential) reveal() string {
 }
 
 func (c Credential) isEmpty() bool {
-	return strings.TrimSpace(c.reveal()) == ""
+	return management.BearerValue(c.reveal()) == ""
 }
 
 const redacted = "[redacted]"
@@ -126,26 +124,4 @@ type Subject struct {
 	// sent. ClientIP is then not sent, whatever it holds, as the service does not
 	// see the user.
 	ReceivedAssertion bool
-}
-
-// String implements fmt.Stringer.
-func (s Subject) String() string {
-	return fmt.Sprintf(
-		"authz.Subject{ProjectID:%d, ClientIP:%q, ReceivedAssertion:%t}", s.ProjectID, s.ClientIP, s.ReceivedAssertion,
-	)
-}
-
-// GoString implements fmt.GoStringer.
-func (s Subject) GoString() string {
-	return s.String()
-}
-
-// MarshalJSON implements json.Marshaler.
-func (s Subject) MarshalJSON() ([]byte, error) {
-	return json.Marshal(s.String())
-}
-
-// LogValue implements slog.LogValuer.
-func (s Subject) LogValue() slog.Value {
-	return slog.StringValue(s.String())
 }

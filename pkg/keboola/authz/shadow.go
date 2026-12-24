@@ -123,9 +123,19 @@ func (c *Client) start(comparison func()) bool {
 }
 
 func (c *Client) runComparison(ctx context.Context, subject Subject, checks []Check, comparisons []Comparison) {
-	results, enforced, err := c.askForComparison(ctx, subject, checks)
+	// A record is written with the context of the request, the call has a deadline.
+	callCtx, cancel := context.WithTimeout(ctx, c.shadowTimeout)
+	defer cancel()
+	defer context.AfterFunc(c.shadowStop, cancel)()
+
+	results, enforced, err := c.askForComparison(callCtx, subject, checks)
 
 	for i, comparison := range comparisons {
+		// The service is shutting down, it expects no record any more.
+		if c.shadowStop.Err() != nil {
+			return
+		}
+
 		if err != nil {
 			comparison.Outcome, comparison.Err = OutcomeNoAnswer, err
 			c.record(ctx, comparison)
@@ -172,7 +182,7 @@ func logPanic(where string) {
 }
 
 // Close stops new comparisons and waits for the running ones, up to the end of
-// the context.
+// the context. Those still running then are cancelled and record nothing more.
 func (c *Client) Close(ctx context.Context) error {
 	c.shadowLock.Lock()
 	c.closed = true
@@ -188,6 +198,7 @@ func (c *Client) Close(ctx context.Context) error {
 	case <-done:
 		return nil
 	case <-ctx.Done():
+		c.stopShadow()
 		return ctx.Err()
 	}
 }

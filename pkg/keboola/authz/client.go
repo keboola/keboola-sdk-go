@@ -36,13 +36,14 @@ type Config struct {
 	// ServiceAccountTokenPath is the projected Kubernetes ServiceAccount token
 	// of the service. Empty means management.DefaultServiceAccountTokenPath.
 	ServiceAccountTokenPath string
-	// HTTPClient is optional. It is copied, and the copy follows no redirect and
-	// keeps no cookies.
+	// HTTPClient is optional. It is copied, and the copy follows no redirect,
+	// keeps no cookies and has no timeout of its own.
 	HTTPClient *http.Client
 	// Timeout bounds one attempt of a call whose answer decides. Such a call is
 	// tried twice on a timeout, a failure of the transport or HTTP 503.
 	Timeout time.Duration
-	// ShadowTimeout bounds one call of a comparison. It is tried once.
+	// ShadowTimeout bounds a whole comparison, all calls of a long list together.
+	// No call of a comparison is repeated.
 	ShadowTimeout time.Duration
 	// ShadowConcurrency is the number of comparisons which may run at once. A
 	// comparison above it is skipped and recorded as such.
@@ -59,6 +60,9 @@ type Client struct {
 	recorder      Recorder
 	disabled      bool
 
+	// shadowStop is done when Close gave up waiting: running comparisons end.
+	shadowStop  context.Context
+	stopShadow  context.CancelFunc
 	shadowSlots chan struct{}
 	shadowLock  sync.Mutex
 	shadowWait  sync.WaitGroup
@@ -73,7 +77,10 @@ func Disabled(recorder Recorder) (*Client, error) {
 		return nil, errors.New("authz: Recorder is required")
 	}
 
-	return &Client{disabled: true, recorder: recorder}, nil
+	client := &Client{disabled: true, recorder: recorder}
+	client.shadowStop, client.stopShadow = context.WithCancel(context.Background())
+
+	return client, nil
 }
 
 // NewClient validates the config and creates a Client.
@@ -104,6 +111,8 @@ func NewClient(cfg Config) (*Client, error) {
 		httpClient = &clientCopy
 	}
 	httpClient.Jar = nil
+	// Each call has its own deadline, the one of a given client must not cut it short.
+	httpClient.Timeout = 0
 	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
@@ -113,13 +122,17 @@ func NewClient(cfg Config) (*Client, error) {
 	apiConfig.Servers = management.ServerConfigurations{{URL: strings.TrimRight(cfg.ConnectionURL, "/")}}
 
 	apiClient, err := management.NewAPIClientWithAuth(
-		apiConfig, management.NewKeboolaServiceAccountAuth(cfg.ServiceAccountTokenPath),
+		apiConfig, serviceIdentity{management.NewKeboolaServiceAccountAuth(cfg.ServiceAccountTokenPath)},
 	)
 	if err != nil {
 		return nil, err
 	}
 
+	shadowStop, stopShadow := context.WithCancel(context.Background())
+
 	return &Client{
+		shadowStop:    shadowStop,
+		stopShadow:    stopShadow,
 		api:           apiClient.AuthzAPI(),
 		timeout:       cfg.Timeout,
 		shadowTimeout: cfg.ShadowTimeout,
@@ -271,6 +284,12 @@ func newRequest(subject Subject, checks []Check) (management.AuthzCheckRequest, 
 		request.ClientIP = ""
 	}
 
+	for _, check := range checks {
+		if !check.BranchID.Valid() {
+			return request, unavailable("a branch id is not positive")
+		}
+	}
+
 	switch {
 	case len(checks) == 0:
 		return request, unavailable("there is nothing to ask")
@@ -351,10 +370,7 @@ func (c *Client) call(
 
 // keep returns a value of Connection which is safe to log, otherwise nothing.
 func keep(value string, credential Credential) string {
-	secret := strings.TrimSpace(credential.reveal())
-	if scheme, rest, ok := strings.Cut(secret, " "); ok && strings.EqualFold(scheme, "bearer") {
-		secret = strings.TrimSpace(rest)
-	}
+	secret := management.BearerValue(credential.reveal())
 	if !remoteValue.MatchString(value) || (secret != "" && strings.Contains(value, secret)) {
 		return ""
 	}
@@ -397,7 +413,38 @@ func isRetryable(ctx context.Context, err error) bool {
 		return false
 	}
 
-	transportFailed := checkErr.cause != nil && (checkErr.Status == 0 || checkErr.Status == http.StatusOK)
+	transportFailed := checkErr.cause != nil && (checkErr.Status == 0 || checkErr.Status == http.StatusOK) &&
+		!isLocal(checkErr.cause)
 
 	return transportFailed || checkErr.Status == http.StatusServiceUnavailable
+}
+
+// identityError is a failure to sign in as the service, before anything is sent.
+type identityError struct{ error }
+
+func (e identityError) Unwrap() error {
+	return e.error
+}
+
+// serviceIdentity marks the failures of the identity of the service. The
+// identity retries what can pass by itself on its own.
+type serviceIdentity struct{ auth management.Auth }
+
+// AuthHeaders implements management.Auth.
+func (s serviceIdentity) AuthHeaders() (map[string]string, error) {
+	headers, err := s.auth.AuthHeaders()
+	if err != nil {
+		return nil, identityError{err}
+	}
+
+	return headers, nil
+}
+
+// isLocal reports a failure which happened in this process, so that the same call
+// would fail the same way again.
+func isLocal(err error) bool {
+	var identityErr identityError
+	var apiErr *management.GenericOpenAPIError
+
+	return errors.As(err, &identityErr) || errors.As(err, &apiErr)
 }

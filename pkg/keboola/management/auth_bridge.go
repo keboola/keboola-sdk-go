@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"unicode"
 )
 
 // HeaderSubjectToken carries the programmatic Connection bearer token
@@ -165,18 +166,27 @@ func (a *AuthBridgeAPIService) ResolveStorageTokenExecute(
 	return returnValue, httpResponse, nil
 }
 
-// ensureBearerScheme normalizes a token to the canonical "Bearer <token>" form
-// expected by the resolver's X-Subject-Token header. An existing scheme prefix
-// is matched case-insensitively (HTTP auth schemes are case-insensitive, RFC
-// 7235) so a lowercase "bearer …" value is not double-prefixed, and surrounding
-// whitespace is trimmed.
-func ensureBearerScheme(token string) string {
-	token = strings.TrimSpace(token)
+// BearerValue returns a credential without its "Bearer" scheme. The scheme is
+// matched case-insensitively (HTTP auth schemes are case-insensitive, RFC 7235),
+// any white space may follow it, and surrounding white space is trimmed. A value
+// which is the scheme alone holds no credential.
+func BearerValue(credential string) string {
+	credential = strings.TrimSpace(credential)
 
-	const scheme = "bearer "
-	if len(token) >= len(scheme) && strings.EqualFold(token[:len(scheme)], scheme) {
-		return "Bearer " + strings.TrimSpace(token[len(scheme):])
+	scheme, rest := credential, ""
+	if i := strings.IndexFunc(credential, unicode.IsSpace); i >= 0 {
+		scheme, rest = credential[:i], credential[i:]
+	}
+	if strings.EqualFold(scheme, "bearer") {
+		return strings.TrimSpace(rest)
 	}
 
-	return "Bearer " + token
+	return credential
+}
+
+// ensureBearerScheme normalizes a token to the canonical "Bearer <token>" form
+// expected by the X-Subject-Token header, so that a value which already has the
+// scheme is not prefixed again.
+func ensureBearerScheme(token string) string {
+	return "Bearer " + BearerValue(token)
 }
