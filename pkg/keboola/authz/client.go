@@ -19,6 +19,10 @@ import (
 // maxChecksPerCall is the number of checks every stack accepts in one call.
 const maxChecksPerCall = 100
 
+// credentialPart is the shortest part of a credential which a value of Connection
+// must not repeat. A shorter one would drop ordinary codes by chance.
+const credentialPart = 8
+
 const (
 	decisionAllow = "allow"
 	decisionDeny  = "deny"
@@ -379,11 +383,28 @@ func (c *Client) call(
 // keep returns a value of Connection which is safe to log, otherwise nothing.
 func keep(value string, credential Credential) string {
 	secret := management.BearerValue(credential.reveal())
-	if !remoteValue.MatchString(value) || (secret != "" && strings.Contains(value, secret)) {
+	if !remoteValue.MatchString(value) || (secret != "" && repeats(value, secret)) {
 		return ""
 	}
 
 	return value
+}
+
+// repeats reports that the value holds the whole credential or a part of it of
+// credentialPart bytes, wherever in either of them. A value is shorter than many
+// credentials, so a part is all it could repeat of one.
+func repeats(value, secret string) bool {
+	if strings.Contains(value, secret) {
+		return true
+	}
+
+	for i := 0; i+credentialPart <= len(value); i++ {
+		if strings.Contains(secret, value[i:i+credentialPart]) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // statusError maps an answer which is not HTTP 200 by its status and code.

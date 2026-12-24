@@ -851,6 +851,73 @@ func TestNewClient_TheTimeoutOfAGivenClientDoesNotApply(t *testing.T) {
 	assert.Equal(t, 10*time.Millisecond, cfg.HTTPClient.Timeout, "the client of the caller stays untouched")
 }
 
+func TestDecide_KeepsNoPartOfALongCredential(t *testing.T) {
+	t.Parallel()
+
+	var long strings.Builder
+	for i := range 60 {
+		long.WriteString(strconv.Itoa(1000003 * (i + 1)))
+		long.WriteByte('.')
+	}
+	credential := long.String()
+	require.Greater(t, len(credential), 100)
+
+	echoes := map[string]string{
+		"prefix":        credential[:40],
+		"middle":        credential[150:190],
+		"suffix":        credential[len(credential)-12:],
+		"inside a text": "invalid-" + credential[:40] + "-token",
+		"short prefix":  credential[:8],
+		"the longest":   credential[:100],
+	}
+	for name, echo := range echoes {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			server := newConnection(t, func(w http.ResponseWriter, _ *http.Request, _ []byte, n int) {
+				if n == 1 {
+					respond(w, http.StatusBadRequest, `{"code":"`+echo+`","exceptionId":"`+echo+`"}`)
+
+					return
+				}
+				respond(w, http.StatusOK, `{"enforced":true,"results":[
+					{"action":"stream:source:manage","decision":"deny","deniedBy":"`+echo+`"}]}`)
+			})
+			client := newClient(t, testConfig(t, server.server.URL, &records{}))
+			q := question(enforced(), ruleMustNotRun(t))
+			q.Subject.Credential = authz.NewCredential("Bearer " + credential)
+
+			_, err := client.Decide(context.Background(), q)
+			var checkErr *authz.Error
+			require.ErrorAs(t, err, &checkErr)
+			assert.Empty(t, checkErr.Code)
+			assert.Empty(t, checkErr.ExceptionID)
+			assert.NotContains(t, err.Error(), echo)
+
+			decision, err := decideOne(t, client, context.Background(), q)
+			require.NoError(t, err)
+			assert.Empty(t, decision.DeniedBy)
+		})
+	}
+
+	t.Run("a value which is none of it is kept", func(t *testing.T) {
+		t.Parallel()
+
+		server := newConnection(t, func(w http.ResponseWriter, _ *http.Request, _ []byte, _ int) {
+			respond(w, http.StatusBadRequest, `{"code":"authz.tooManyChecks","exceptionId":"exception-0f3a9c"}`)
+		})
+		client := newClient(t, testConfig(t, server.server.URL, &records{}))
+		q := question(enforced(), ruleMustNotRun(t))
+		q.Subject.Credential = authz.NewCredential(credential)
+
+		_, err := client.Decide(context.Background(), q)
+		var checkErr *authz.Error
+		require.ErrorAs(t, err, &checkErr)
+		assert.Equal(t, "authz.tooManyChecks", checkErr.Code)
+		assert.Equal(t, "exception-0f3a9c", checkErr.ExceptionID)
+	})
+}
+
 func TestAsk_ABranchIDWhichIsNoneIsRefused(t *testing.T) {
 	t.Parallel()
 
