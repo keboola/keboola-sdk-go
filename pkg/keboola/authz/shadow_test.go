@@ -396,3 +396,35 @@ func TestShadow_ACloseWhichGivesUpEndsTheComparisons(t *testing.T) {
 	closeClient(t, client)
 	assert.Empty(t, recorder.all())
 }
+
+// Connection answers an outsider deny by the role, enforced, at every stage. Such
+// an answer is compared as any other: it does not say the project is enforced.
+func TestShadow_ADenyByTheRoleIsNoSignOfEnforcement(t *testing.T) {
+	t.Parallel()
+
+	for _, ruleAllows := range []bool{true, false} {
+		// A credential which is a part of the reason changes nothing.
+		for _, credential := range []string{userCredential, "user"} {
+			server := newConnection(t, answerAll(true, "deny"))
+			recorder := &records{}
+			client := newClient(t, testConfig(t, server.server.URL, recorder))
+
+			q := question([]string{authz.FeatureShadow}, ruleSays(ruleAllows))
+			q.Subject.Credential = authz.NewCredential(credential)
+			_, err := client.Decide(context.Background(), q)
+			require.NoError(t, err)
+			closeClient(t, client)
+
+			recorded := recorder.all()
+			if !ruleAllows {
+				assert.Empty(t, recorded, "both refuse")
+
+				continue
+			}
+			require.Len(t, recorded, 1)
+			assert.Equal(t, authz.OutcomeDifference, recorded[0].Outcome)
+			assert.False(t, recorded[0].ConnectionAllowed)
+			assert.Equal(t, "userRole", recorded[0].DeniedBy)
+		}
+	}
+}

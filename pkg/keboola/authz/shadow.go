@@ -19,7 +19,8 @@ const (
 	OutcomeSkipped Outcome = "skipped"
 	// OutcomeEnforcedInShadow means Connection holds the project for enforced
 	// while the features the service has say Shadow, so the rule still decides
-	// where the answer should. It is recorded also when both agree.
+	// where the answer should. It is recorded also when both agree. A refusal
+	// because of the role of the user is no such sign, see deniesByRole.
 	OutcomeEnforcedInShadow Outcome = "enforcedInShadow"
 	// OutcomeSwitchedOff means the rule decided in a project past Legacy,
 	// because the check is switched off.
@@ -144,7 +145,7 @@ func (c *Client) runComparison(ctx context.Context, subject Subject, checks []Ch
 		}
 
 		switch {
-		case enforced:
+		case enforced && !deniesByRole(results[i]):
 			comparison.Outcome = OutcomeEnforcedInShadow
 		case results[i].Allowed != comparison.RuleAllowed:
 			comparison.Outcome = OutcomeDifference
@@ -155,6 +156,13 @@ func (c *Client) runComparison(ctx context.Context, subject Subject, checks []Ch
 		comparison.ConnectionAllowed, comparison.DeniedBy = results[i].Allowed, results[i].DeniedBy
 		c.record(ctx, comparison)
 	}
+}
+
+// deniesByRole reports the answer which Connection gives as enforced at every
+// stage to a person who is not a member of the project, so it says nothing about
+// the stage.
+func deniesByRole(result Result) bool {
+	return !result.Allowed && result.DeniedBy == deniedByUserRole
 }
 
 // askForComparison turns a panic of the call, for example in the transport of

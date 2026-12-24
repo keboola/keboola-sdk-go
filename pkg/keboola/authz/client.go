@@ -22,6 +22,9 @@ const maxChecksPerCall = 100
 const (
 	decisionAllow = "allow"
 	decisionDeny  = "deny"
+	// deniedByUserRole is the reason of a refusal by the roles of the person,
+	// also of a person who is not a member of the project.
+	deniedByUserRole = "userRole"
 )
 
 // remoteValue is what a code, an id or a reason of Connection may look like to
@@ -362,6 +365,11 @@ func (c *Client) call(
 		results[i] = Result{Action: request.Checks[i].Action, Allowed: result.Decision == decisionAllow}
 		if !results[i].Allowed {
 			results[i].DeniedBy = keep(result.DeniedBy, credential)
+			// The one reason which decides is compared as sent: a very short
+			// credential can be a part of it, and keep would drop it then.
+			if result.DeniedBy == deniedByUserRole {
+				results[i].DeniedBy = deniedByUserRole
+			}
 		}
 	}
 
