@@ -305,7 +305,8 @@ func newRequest(subject Subject, checks []Check) (management.AuthzCheckRequest, 
 	}
 
 	if request.ClientIP != "" {
-		if _, err := netip.ParseAddr(request.ClientIP); err != nil {
+		// A zone is free text which ParseAddr accepts after an IPv6 address.
+		if address, err := netip.ParseAddr(request.ClientIP); err != nil || address.Zone() != "" {
 			return request, unavailable("the address of the user is not an IP address")
 		}
 	}

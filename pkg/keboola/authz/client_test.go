@@ -413,6 +413,7 @@ func TestDecide_WhatCannotBeAskedIsUnavailable(t *testing.T) {
 		"no credential": func(s *authz.Subject) { s.Credential = authz.NewCredential(" ") },
 		"no address":    func(s *authz.Subject) { s.ClientIP = "" },
 		"bad address":   func(s *authz.Subject) { s.ClientIP = "10.0.0.1, 10.0.0.2" },
+		"zoned address": func(s *authz.Subject) { s.ClientIP = "::1%foo, 10.0.0.2" },
 	}
 	for name, change := range changes {
 		q := question(enforced(), ruleMustNotRun(t))
