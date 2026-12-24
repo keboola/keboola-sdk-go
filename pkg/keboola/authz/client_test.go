@@ -315,6 +315,46 @@ func TestDisabled_TheRuleDecidesAndIsRecorded(t *testing.T) {
 	}, actions, "a Legacy project is not recorded")
 }
 
+func TestDisabled_RecordsNothingAfterClose(t *testing.T) {
+	t.Parallel()
+
+	recorder := &records{}
+	client, err := authz.Disabled(recorder)
+	require.NoError(t, err)
+	closeClient(t, client)
+
+	decision, err := decideOne(t, client, context.Background(), question(enforced(), ruleSays(true)))
+	require.NoError(t, err)
+	assert.Equal(t, authz.Decision{Allowed: true, Source: authz.SourceRule}, decision)
+	assert.Empty(t, recorder.all())
+}
+
+func TestDisabled_CloseWaitsForARecordBeingWritten(t *testing.T) {
+	t.Parallel()
+
+	writing, release := make(chan struct{}), make(chan struct{})
+	client, err := authz.Disabled(authz.RecorderFunc(func(context.Context, authz.Comparison) {
+		close(writing)
+		<-release
+	}))
+	require.NoError(t, err)
+
+	decided := make(chan error, 1)
+	go func() {
+		_, err := client.Decide(context.Background(), question(enforced(), ruleSays(true)))
+		decided <- err
+	}()
+	<-writing
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	require.ErrorIs(t, client.Close(ctx), context.Canceled)
+
+	close(release)
+	closeClient(t, client)
+	require.NoError(t, <-decided)
+}
+
 func TestDecide_EnforcedDeny(t *testing.T) {
 	t.Parallel()
 

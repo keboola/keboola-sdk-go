@@ -214,11 +214,7 @@ func (c *Client) Decide(ctx context.Context, q Question) ([]Decision, error) {
 
 	switch {
 	case c.disabled && stage != StageLegacy:
-		for i, check := range q.Checks {
-			comparison := newComparison(q.Subject, check, decisions[i].Allowed)
-			comparison.Outcome = OutcomeSwitchedOff
-			c.record(ctx, comparison)
-		}
+		c.recordSwitchedOff(ctx, q.Subject, q.Checks, decisions)
 	case !c.disabled && stage == StageShadow:
 		c.compare(ctx, q.Subject, q.Checks, decisions)
 	}

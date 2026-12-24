@@ -78,6 +78,26 @@ func (c *Client) record(ctx context.Context, comparison Comparison) {
 	c.recorder.RecordAuthzComparison(ctx, comparison)
 }
 
+// recordSwitchedOff records the decisions of the rule in the request itself. A
+// closed Client records nothing, and Close waits for a record being written.
+func (c *Client) recordSwitchedOff(ctx context.Context, subject Subject, checks []Check, decisions []Decision) {
+	c.shadowLock.Lock()
+	if c.closed {
+		c.shadowLock.Unlock()
+
+		return
+	}
+	c.shadowWait.Add(1)
+	c.shadowLock.Unlock()
+	defer c.shadowWait.Done()
+
+	for i, check := range checks {
+		comparison := newComparison(subject, check, decisions[i].Allowed)
+		comparison.Outcome = OutcomeSwitchedOff
+		c.record(ctx, comparison)
+	}
+}
+
 // compare asks Connection in the background, so the request neither waits for
 // the call nor fails because of it.
 func (c *Client) compare(ctx context.Context, subject Subject, checks []Check, decisions []Decision) {
