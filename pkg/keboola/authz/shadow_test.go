@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -343,28 +344,42 @@ func TestShadow_APanicOfTheRecorderIsLogged(t *testing.T) {
 	assert.NotContains(t, out.String(), userCredential)
 }
 
+// deadlineTransport keeps the deadline of each request it sends.
+type deadlineTransport struct {
+	mu        sync.Mutex
+	deadlines []time.Time
+}
+
+func (d *deadlineTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	deadline, _ := req.Context().Deadline()
+	d.mu.Lock()
+	d.deadlines = append(d.deadlines, deadline)
+	d.mu.Unlock()
+
+	return http.DefaultTransport.RoundTrip(req)
+}
+
 func TestShadow_OneDeadlineForAWholeList(t *testing.T) {
 	t.Parallel()
 
-	ok := answerByBranch(nil, nil)
-	server := newConnection(t, func(w http.ResponseWriter, r *http.Request, body []byte, n int) {
-		// Each call alone is within the limit, the three together are not.
-		time.Sleep(200 * time.Millisecond)
-		ok(w, r, body, n)
-	})
-	recorder := &records{}
-	cfg := testConfig(t, server.server.URL, recorder)
-	cfg.ShadowTimeout = 300 * time.Millisecond
+	server := newConnection(t, answerByBranch(nil, nil))
+	transport := &deadlineTransport{}
+	cfg := testConfig(t, server.server.URL, &records{})
+	cfg.HTTPClient = &http.Client{Transport: transport}
+	cfg.ShadowTimeout = time.Minute
 	client := newClient(t, cfg)
 
 	_, err := client.Decide(context.Background(), mixedList([]string{authz.FeatureShadow}))
 	require.NoError(t, err)
 	closeClient(t, client)
 
-	recorded := recorder.all()
-	require.Len(t, recorded, 210)
-	assert.Equal(t, authz.OutcomeNoAnswer, recorded[0].Outcome)
-	assert.Len(t, server.received(), 2)
+	// A deadline of its own for each part would differ from part to part.
+	transport.mu.Lock()
+	defer transport.mu.Unlock()
+	require.Len(t, transport.deadlines, 3)
+	assert.False(t, transport.deadlines[0].IsZero())
+	assert.Equal(t, transport.deadlines[0], transport.deadlines[1])
+	assert.Equal(t, transport.deadlines[0], transport.deadlines[2])
 }
 
 func TestShadow_ACloseWhichGivesUpEndsTheComparisons(t *testing.T) {
