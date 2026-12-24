@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1051,4 +1052,211 @@ func TestShadow_AClosedClientComparesNothing(t *testing.T) {
 	closeClient(t, client)
 	assert.Empty(t, server.received())
 	assert.Empty(t, recorder.all())
+}
+
+func TestDecide_AShortCredentialStaysA401(t *testing.T) {
+	t.Parallel()
+
+	for _, credential := range []string{"a", "authz", "subjectInvalid", "Bearer e"} {
+		server := newConnection(t, func(w http.ResponseWriter, _ *http.Request, _ []byte, _ int) {
+			respond(w, http.StatusUnauthorized, `{"code":"authz.subjectInvalid"}`)
+		})
+		client := newClient(t, testConfig(t, server.server.URL, &records{}))
+
+		q := question(enforced(), ruleMustNotRun(t))
+		q.Subject.Credential = authz.NewCredential(credential)
+		_, err := client.Decide(context.Background(), q)
+		require.ErrorIs(t, err, authz.ErrSubjectInvalid, credential)
+	}
+}
+
+// mixedList is a list of 210 checks of which the rule refuses every third one.
+func mixedList(features []string) authz.Question {
+	q := question(features, func(check authz.Check) bool { return check.ComponentID != "refused" })
+	q.Checks = make([]authz.Check, 210)
+	for i := range q.Checks {
+		q.Checks[i] = authz.Check{Action: authz.ActionJobRun, BranchID: authz.BranchID(i + 1), ComponentID: "allowed"}
+		if i%3 == 0 {
+			q.Checks[i].ComponentID = "refused"
+		}
+	}
+
+	return q
+}
+
+func assertRuleDecisions(t *testing.T, decisions []authz.Decision) {
+	t.Helper()
+
+	require.Len(t, decisions, 210)
+	for i, decision := range decisions {
+		assert.Equal(t, authz.Decision{Allowed: i%3 != 0, Source: authz.SourceRule}, decision, i)
+	}
+}
+
+// byBranch indexes records by the place of their check in mixedList.
+func byBranch(t *testing.T, comparisons []authz.Comparison) map[int]authz.Comparison {
+	t.Helper()
+
+	out := map[int]authz.Comparison{}
+	for _, comparison := range comparisons {
+		encoded, err := comparison.Branch.MarshalJSON()
+		require.NoError(t, err)
+		id, err := strconv.Atoi(string(encoded))
+		require.NoError(t, err)
+		out[id-1] = comparison
+	}
+	require.Len(t, out, len(comparisons), "one record per check")
+
+	return out
+}
+
+// answerByBranch allows every check but the ones at the given places of mixedList.
+func answerByBranch(enforcedParts map[int]bool, refused map[int]bool) func(http.ResponseWriter, *http.Request, []byte, int) {
+	return func(w http.ResponseWriter, _ *http.Request, body []byte, n int) {
+		var request struct {
+			Checks []struct {
+				Action   string `json:"action"`
+				BranchID int    `json:"branchId"`
+			} `json:"checks"`
+		}
+		_ = json.Unmarshal(body, &request)
+
+		results := make([]map[string]string, len(request.Checks))
+		for i, check := range request.Checks {
+			decision := "allow"
+			if refused[check.BranchID-1] {
+				decision = "deny"
+			}
+			results[i] = map[string]string{"action": check.Action, "decision": decision}
+		}
+		out, _ := json.Marshal(map[string]any{"enforced": enforcedParts[n], "results": results})
+		respond(w, http.StatusOK, string(out))
+	}
+}
+
+func TestDecide_AMixedListByTheRule(t *testing.T) {
+	t.Parallel()
+
+	recorder := &records{}
+	server := newConnection(t, answerAll(true, "allow"))
+	client := newClient(t, testConfig(t, server.server.URL, recorder))
+	decisions, err := client.Decide(context.Background(), mixedList(nil))
+	require.NoError(t, err)
+	assertRuleDecisions(t, decisions)
+	assert.Empty(t, recorder.all())
+
+	disabled, err := authz.Disabled(recorder)
+	require.NoError(t, err)
+	decisions, err = disabled.Decide(context.Background(), mixedList(enforced()))
+	require.NoError(t, err)
+	assertRuleDecisions(t, decisions)
+
+	recorded := byBranch(t, recorder.all())
+	require.Len(t, recorded, 210)
+	for i, comparison := range recorded {
+		assert.Equal(t, authz.OutcomeSwitchedOff, comparison.Outcome, i)
+		assert.Equal(t, i%3 != 0, comparison.RuleAllowed, i)
+	}
+	assert.Empty(t, server.received())
+}
+
+func TestShadow_AMixedList(t *testing.T) {
+	t.Parallel()
+
+	// Connection refuses three checks, one in each part, of which the rule
+	// allows two: the third the rule refuses too. Every other check it allows,
+	// also those the rule refuses.
+	refused := map[int]bool{7: true, 101: true, 204: true}
+	server := newConnection(t, answerByBranch(nil, refused))
+	recorder := &records{}
+	client := newClient(t, testConfig(t, server.server.URL, recorder))
+
+	q := mixedList([]string{authz.FeatureShadow})
+	decisions, err := client.Decide(context.Background(), q)
+	require.NoError(t, err)
+	// The caller may reuse its list as soon as it has the decisions.
+	clear(q.Checks)
+	closeClient(t, client)
+	assertRuleDecisions(t, decisions)
+
+	recorded := byBranch(t, recorder.all())
+	for i := range 210 {
+		ruleAllowed, connectionAllowed := i%3 != 0, !refused[i]
+		comparison, found := recorded[i]
+		require.Equal(t, ruleAllowed != connectionAllowed, found, i)
+		if found {
+			assert.Equal(t, authz.OutcomeDifference, comparison.Outcome, i)
+			assert.Equal(t, ruleAllowed, comparison.RuleAllowed, i)
+			assert.Equal(t, connectionAllowed, comparison.ConnectionAllowed, i)
+		}
+	}
+}
+
+func TestShadow_OneEnforcedPartMarksTheList(t *testing.T) {
+	t.Parallel()
+
+	server := newConnection(t, answerByBranch(map[int]bool{1: true}, nil))
+	recorder := &records{}
+	client := newClient(t, testConfig(t, server.server.URL, recorder))
+
+	_, err := client.Decide(context.Background(), mixedList([]string{authz.FeatureShadow}))
+	require.NoError(t, err)
+	closeClient(t, client)
+
+	recorded := byBranch(t, recorder.all())
+	require.Len(t, recorded, 210)
+	for i, comparison := range recorded {
+		assert.Equal(t, authz.OutcomeEnforcedInShadow, comparison.Outcome, i)
+	}
+}
+
+func TestShadow_EveryCheckOfASkippedListIsRecorded(t *testing.T) {
+	t.Parallel()
+
+	release := make(chan struct{})
+	ok := answerByBranch(nil, nil)
+	server := newConnection(t, func(w http.ResponseWriter, r *http.Request, body []byte, n int) {
+		<-release
+		ok(w, r, body, n)
+	})
+	recorder := &records{}
+	cfg := testConfig(t, server.server.URL, recorder)
+	cfg.ShadowTimeout = 10 * time.Second
+	cfg.ShadowConcurrency = 1
+	client := newClient(t, cfg)
+
+	_, err := client.Decide(context.Background(), question([]string{authz.FeatureShadow}, ruleSays(true)))
+	require.NoError(t, err)
+	_, err = client.Decide(context.Background(), mixedList([]string{authz.FeatureShadow}))
+	require.NoError(t, err)
+
+	recorded := byBranch(t, recorder.all())
+	require.Len(t, recorded, 210)
+	for i, comparison := range recorded {
+		assert.Equal(t, authz.OutcomeSkipped, comparison.Outcome, i)
+		assert.Equal(t, i%3 != 0, comparison.RuleAllowed, i)
+	}
+
+	close(release)
+	closeClient(t, client)
+}
+
+func TestCredential_InJSONAndBehindTheScheme(t *testing.T) {
+	t.Parallel()
+
+	encoded, err := json.Marshal(authz.NewCredential(userCredential))
+	require.NoError(t, err)
+	assert.JSONEq(t, `"[redacted]"`, string(encoded))
+
+	server := newConnection(t, func(w http.ResponseWriter, _ *http.Request, _ []byte, _ int) {
+		respond(w, http.StatusOK, `{"enforced":true,"results":[
+			{"action":"stream:source:manage","decision":"deny","deniedBy":"`+userCredential+`"}]}`)
+	})
+	client := newClient(t, testConfig(t, server.server.URL, &records{}))
+
+	q := question(enforced(), ruleMustNotRun(t))
+	q.Subject.Credential = authz.NewCredential("bearer " + userCredential)
+	decision, err := decideOne(t, client, context.Background(), q)
+	require.NoError(t, err)
+	assert.Empty(t, decision.DeniedBy)
 }

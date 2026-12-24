@@ -374,6 +374,11 @@ func statusError(status int, err error, credential Credential) *Error {
 		}
 		if json.Unmarshal(apiErr.Body(), &body) == nil {
 			out.Code, out.ExceptionID = keep(body.Code, credential), keep(body.ExceptionID, credential)
+			// The one code which decides is compared as sent: a very short
+			// credential can be a part of it, and keep would drop it then.
+			if body.Code == codeSubjectInvalid {
+				out.Code = codeSubjectInvalid
+			}
 		}
 	}
 
