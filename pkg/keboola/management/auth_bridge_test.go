@@ -170,13 +170,15 @@ func TestResolveStorageToken_MissingInputs(t *testing.T) {
 		Execute()
 	require.ErrorContains(t, err, "subjectToken is required")
 
-	// A whitespace-only subject token is effectively missing input.
-	_, _, err = apiClient.AuthBridgeAPI().
-		ResolveStorageToken(context.Background()).
-		SubjectToken("   ").
-		AuthBridgeStorageTokenResolveRequest(AuthBridgeStorageTokenResolveRequest{ProjectID: 123}).
-		Execute()
-	require.ErrorContains(t, err, "subjectToken is required")
+	// White space or the scheme alone holds no credential.
+	for _, subjectToken := range []string{"   ", "Bearer", "bearer\t "} {
+		_, _, err = apiClient.AuthBridgeAPI().
+			ResolveStorageToken(context.Background()).
+			SubjectToken(subjectToken).
+			AuthBridgeStorageTokenResolveRequest(AuthBridgeStorageTokenResolveRequest{ProjectID: 123}).
+			Execute()
+		require.ErrorContains(t, err, "subjectToken is required", "%q", subjectToken)
+	}
 
 	_, _, err = apiClient.AuthBridgeAPI().
 		ResolveStorageToken(context.Background()).

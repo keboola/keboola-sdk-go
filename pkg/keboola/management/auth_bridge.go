@@ -107,7 +107,7 @@ func (a *AuthBridgeAPIService) ResolveStorageTokenExecute(
 ) (*AuthBridgeStorageTokenResolveResponse, *http.Response, error) {
 	var returnValue *AuthBridgeStorageTokenResolveResponse
 
-	if strings.TrimSpace(r.subjectToken) == "" {
+	if BearerValue(r.subjectToken) == "" {
 		return returnValue, nil, &GenericOpenAPIError{error: "subjectToken is required"}
 	}
 	if r.body == nil {
