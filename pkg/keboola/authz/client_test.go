@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -1259,4 +1260,69 @@ func TestCredential_InJSONAndBehindTheScheme(t *testing.T) {
 	decision, err := decideOne(t, client, context.Background(), q)
 	require.NoError(t, err)
 	assert.Empty(t, decision.DeniedBy)
+}
+
+type panickingTransport struct{}
+
+func (panickingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	panic(req.Header.Get("X-Subject-Token"))
+}
+
+func TestShadow_APanicOfTheCallIsRecordedAsNoAnswer(t *testing.T) {
+	t.Parallel()
+
+	recorder := &records{}
+	cfg := testConfig(t, "https://connection.example.com", recorder)
+	cfg.HTTPClient = &http.Client{Transport: panickingTransport{}}
+	client := newClient(t, cfg)
+
+	_, err := client.Decide(context.Background(), question([]string{authz.FeatureShadow}, ruleSays(true)))
+	require.NoError(t, err)
+	closeClient(t, client)
+
+	recorded := recorder.all()
+	require.Len(t, recorded, 1)
+	assert.Equal(t, authz.OutcomeNoAnswer, recorded[0].Outcome)
+	require.ErrorIs(t, recorded[0].Err, authz.ErrUnavailable)
+	assert.Contains(t, recorded[0].Err.Error(), "panicked with string")
+	assert.NotContains(t, recorded[0].Err.Error(), userCredential)
+}
+
+// The logger is global, so this test does not run beside others.
+func TestShadow_APanicOfTheRecorderIsLogged(t *testing.T) {
+	var out syncBuffer
+	previous := log.Writer()
+	log.SetOutput(&out)
+	defer log.SetOutput(previous)
+
+	server := newConnection(t, answerAll(false, "deny"))
+	client := newClient(t, testConfig(t, server.server.URL, authz.RecorderFunc(
+		func(context.Context, authz.Comparison) { panic(userCredential) },
+	)))
+
+	_, err := client.Decide(context.Background(), question([]string{authz.FeatureShadow}, ruleSays(true)))
+	require.NoError(t, err)
+	closeClient(t, client)
+
+	assert.Contains(t, out.String(), "authz: the recorder panicked with string")
+	assert.NotContains(t, out.String(), userCredential)
+}
+
+type syncBuffer struct {
+	mu   sync.Mutex
+	text strings.Builder
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return b.text.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return b.text.String()
 }

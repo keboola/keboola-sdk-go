@@ -2,6 +2,8 @@ package authz
 
 import (
 	"context"
+	"fmt"
+	"log"
 	"slices"
 )
 
@@ -71,7 +73,7 @@ func newComparison(subject Subject, check Check, ruleAllowed bool) Comparison {
 
 // record gives a comparison to the Recorder. A panic of the Recorder stays here.
 func (c *Client) record(ctx context.Context, comparison Comparison) {
-	defer ignorePanic()
+	defer logPanic("the recorder")
 	c.recorder.RecordAuthzComparison(ctx, comparison)
 }
 
@@ -110,7 +112,7 @@ func (c *Client) start(comparison func()) bool {
 	case c.shadowSlots <- struct{}{}:
 		c.shadowWait.Go(func() {
 			defer func() { <-c.shadowSlots }()
-			defer ignorePanic()
+			defer logPanic("a comparison")
 			comparison()
 		})
 
@@ -121,7 +123,7 @@ func (c *Client) start(comparison func()) bool {
 }
 
 func (c *Client) runComparison(ctx context.Context, subject Subject, checks []Check, comparisons []Comparison) {
-	results, enforced, err := c.ask(ctx, subject, checks, c.shadowTimeout, false)
+	results, enforced, err := c.askForComparison(ctx, subject, checks)
 
 	for i, comparison := range comparisons {
 		if err != nil {
@@ -145,9 +147,28 @@ func (c *Client) runComparison(ctx context.Context, subject Subject, checks []Ch
 	}
 }
 
-// ignorePanic keeps a comparison from ending the process of the service.
-func ignorePanic() {
-	_ = recover()
+// askForComparison turns a panic of the call, for example in the transport of
+// the service, into a missing answer, so that it is recorded as one.
+func (c *Client) askForComparison(
+	ctx context.Context, subject Subject, checks []Check,
+) (results []Result, enforced bool, err error) {
+	defer func() {
+		if value := recover(); value != nil {
+			// The value of a panic can quote a header, only its type is kept.
+			results, enforced, err = nil, false, unavailable(fmt.Sprintf("the call panicked with %T", value))
+		}
+	}()
+
+	return c.ask(ctx, subject, checks, c.shadowTimeout, false)
+}
+
+// logPanic keeps a panic from ending the process of the service and says that it
+// happened. It is called deferred. The value of the panic can quote a header, so
+// only its type is logged.
+func logPanic(where string) {
+	if value := recover(); value != nil {
+		log.Printf("authz: %s panicked with %T", where, value)
+	}
 }
 
 // Close stops new comparisons and waits for the running ones, up to the end of
