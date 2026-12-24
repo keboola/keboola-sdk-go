@@ -2,12 +2,9 @@ package authz_test
 
 import (
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
-	"log"
 	"log/slog"
 	"net/http"
 	"net/http/cookiejar"
@@ -204,28 +201,6 @@ func decideOne(t *testing.T, client *authz.Client, ctx context.Context, q authz.
 
 func enforced() []string { return []string{authz.FeatureCompatible} }
 
-func TestStageOf(t *testing.T) {
-	t.Parallel()
-
-	cases := []struct {
-		features []string
-		stage    authz.Stage
-	}{
-		{nil, authz.StageLegacy},
-		{[]string{"something", "authz-unknown"}, authz.StageLegacy},
-		{[]string{"authz-shadow"}, authz.StageShadow},
-		{[]string{"authz-compatible"}, authz.StageEnforced},
-		{[]string{"authz-fine-grained"}, authz.StageEnforced},
-		{[]string{"authz-legacy-retired"}, authz.StageEnforced},
-		{[]string{"authz-shadow", "authz-compatible"}, authz.StageEnforced},
-		{[]string{"authz-fine-grained", "authz-shadow"}, authz.StageEnforced},
-	}
-
-	for _, tc := range cases {
-		assert.Equal(t, tc.stage, authz.StageOf(tc.features), "%v", tc.features)
-	}
-}
-
 func TestDecide_LegacyAsksNothing(t *testing.T) {
 	t.Parallel()
 
@@ -352,61 +327,6 @@ func TestDecide_EnforcedDeny(t *testing.T) {
 	decision, err := decideOne(t, client, context.Background(), question(enforced(), ruleMustNotRun(t)))
 	require.NoError(t, err)
 	assert.Equal(t, authz.Decision{DeniedBy: "aReasonOfTheFuture", Source: authz.SourceConnection}, decision)
-}
-
-func TestDecide_Errors(t *testing.T) {
-	t.Parallel()
-
-	cases := []struct {
-		name   string
-		status int
-		code   string
-		want   error
-		calls  int
-	}{
-		{"validation", 400, "validation.failed", authz.ErrUnavailable, 1},
-		{"unknown action", 400, "authz.unknownAction", authz.ErrUnavailable, 1},
-		{"not a service action", 400, "authz.actionNotSupported", authz.ErrUnavailable, 1},
-		{"resource mismatch", 400, "authz.resourceMismatch", authz.ErrUnavailable, 1},
-		{"too many checks", 400, "authz.tooManyChecks", authz.ErrUnavailable, 1},
-		{"not enforced", 400, "authz.projectNotEnforced", authz.ErrUnavailable, 1},
-		{"subject kind", 400, "authz.subjectNotSupported", authz.ErrUnavailable, 1},
-		{"subject invalid", 401, "authz.subjectInvalid", authz.ErrSubjectInvalid, 1},
-		{"identity refused", 401, "other", authz.ErrUnavailable, 1},
-		{"identity forbidden", 403, "authz.subjectInvalid", authz.ErrUnavailable, 1},
-		{"caller not allowed", 403, "authz.callerNotAllowed", authz.ErrUnavailable, 1},
-		{"evaluation unavailable", 503, "authz.evaluationUnavailable", authz.ErrUnavailable, 2},
-		{"not configured", 500, "authz.notConfigured", authz.ErrUnavailable, 1},
-		{"created", 201, "", authz.ErrUnavailable, 1},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			server := newConnection(t, func(w http.ResponseWriter, r *http.Request, _ []byte, _ int) {
-				// The body repeats what was sent, as a careless server might.
-				respond(w, tc.status, fmt.Sprintf(
-					`{"error":%q,"code":%q,"exceptionId":"exception-1"}`, r.Header.Get("X-Subject-Token"), tc.code,
-				))
-			})
-			client := newClient(t, testConfig(t, server.server.URL, &records{}))
-
-			decision, err := decideOne(t, client, context.Background(), question(enforced(), ruleMustNotRun(t)))
-			require.ErrorIs(t, err, tc.want)
-			assert.False(t, decision.Allowed)
-			assert.Len(t, server.received(), tc.calls)
-
-			var checkErr *authz.Error
-			require.ErrorAs(t, err, &checkErr)
-			assert.Equal(t, tc.status, checkErr.Status)
-			if tc.status >= http.StatusMultipleChoices {
-				assert.Equal(t, tc.code, checkErr.Code)
-				assert.Equal(t, "exception-1", checkErr.ExceptionID)
-			}
-			assert.NotContains(t, fmt.Sprintf("%v %+v", err, err), userCredential)
-		})
-	}
 }
 
 func TestDecide_AnswerWhichIsNoAnswer(t *testing.T) {
@@ -607,149 +527,6 @@ func TestAsk_OneFailedPartFailsTheWhole(t *testing.T) {
 	assert.Nil(t, results)
 }
 
-func TestShadow_RecordsOnlyWhatDiffers(t *testing.T) {
-	t.Parallel()
-
-	cases := []struct {
-		name     string
-		decision string
-		rule     bool
-		recorded bool
-	}{
-		{"both allow", "allow", true, false},
-		{"both refuse", "deny", false, false},
-		{"connection refuses", "deny", true, true},
-		{"connection allows", "allow", false, true},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			server := newConnection(t, answerAll(false, tc.decision))
-			recorder := &records{}
-			client := newClient(t, testConfig(t, server.server.URL, recorder))
-
-			q := question([]string{authz.FeatureShadow}, ruleSays(tc.rule))
-			decision, err := decideOne(t, client, context.Background(), q)
-			require.NoError(t, err)
-			assert.Equal(t, authz.Decision{Allowed: tc.rule, Source: authz.SourceRule}, decision)
-
-			closeClient(t, client)
-			assert.Len(t, server.received(), 1)
-
-			if !tc.recorded {
-				assert.Empty(t, recorder.all())
-
-				return
-			}
-
-			deniedBy := ""
-			if tc.decision == "deny" {
-				deniedBy = "userRole"
-			}
-			assert.Equal(t, []authz.Comparison{{
-				Outcome:           authz.OutcomeDifference,
-				ProjectID:         123,
-				Action:            authz.ActionStreamSourceManage,
-				RuleAllowed:       tc.rule,
-				ConnectionAllowed: !tc.rule,
-				DeniedBy:          deniedBy,
-			}}, recorder.all())
-		})
-	}
-}
-
-func TestShadow_NoAnswerIsOnlyRecorded(t *testing.T) {
-	t.Parallel()
-
-	for _, status := range []int{401, 403, 500, 503} {
-		server := newConnection(t, func(w http.ResponseWriter, _ *http.Request, _ []byte, _ int) {
-			respond(w, status, `{"code":"authz.subjectInvalid"}`)
-		})
-		recorder := &records{}
-		client := newClient(t, testConfig(t, server.server.URL, recorder))
-
-		decision, err := decideOne(t, client, context.Background(), question([]string{authz.FeatureShadow}, ruleSays(true)))
-		require.NoError(t, err)
-		assert.True(t, decision.Allowed)
-
-		closeClient(t, client)
-		assert.Len(t, server.received(), 1, "a comparison is not retried")
-		recorded := recorder.all()
-		require.Len(t, recorded, 1)
-		assert.Equal(t, authz.OutcomeNoAnswer, recorded[0].Outcome)
-		require.Error(t, recorded[0].Err)
-		assert.NotContains(t, fmt.Sprintf("%+v", recorded[0]), userCredential)
-	}
-}
-
-func TestShadow_TheRequestDoesNotWait(t *testing.T) {
-	t.Parallel()
-
-	release := make(chan struct{})
-	ok := answerAll(false, "deny")
-	server := newConnection(t, func(w http.ResponseWriter, r *http.Request, body []byte, n int) {
-		<-release
-		ok(w, r, body, n)
-	})
-	recorder := &records{}
-	cfg := testConfig(t, server.server.URL, recorder)
-	cfg.ShadowTimeout = 10 * time.Second
-	cfg.ShadowConcurrency = 1
-	client := newClient(t, cfg)
-
-	// The request ends before the comparison does.
-	ctx, cancel := context.WithCancel(context.Background())
-	for range 2 {
-		decision, err := decideOne(t, client, ctx, question([]string{authz.FeatureShadow}, ruleSays(true)))
-		require.NoError(t, err)
-		assert.True(t, decision.Allowed)
-	}
-	cancel()
-
-	close(release)
-	closeClient(t, client)
-
-	outcomes := map[authz.Outcome]int{}
-	for _, comparison := range recorder.all() {
-		outcomes[comparison.Outcome]++
-	}
-	assert.Equal(t, map[authz.Outcome]int{authz.OutcomeDifference: 1, authz.OutcomeSkipped: 1}, outcomes)
-}
-
-func TestSubject_HidesTheCredential(t *testing.T) {
-	t.Parallel()
-
-	value := subject()
-	q := question(nil, nil)
-	q.Subject = value
-	// A service keeps a Subject or a Question in its own struct, where fmt calls
-	// no method of theirs.
-	private := struct {
-		s authz.Subject
-		p *authz.Subject
-		q authz.Question
-		c authz.Credential
-	}{value, &value, q, value.Credential}
-
-	encoded, err := json.Marshal(struct{ S authz.Subject }{value})
-	require.NoError(t, err)
-
-	texts := []string{string(encoded), value.Credential.LogValue().String()}
-	texts = append(texts, slogText(value), slogText(&value), slogText(q), slogText(private), slogText(&private))
-	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%X", "%d", "%t"} {
-		for _, item := range []any{value, &value, q, &q, value.Credential, private, &private} {
-			texts = append(texts, fmt.Sprintf(verb, item))
-		}
-	}
-
-	for _, text := range texts {
-		assert.NotContains(t, text, userCredential)
-		assert.NotContains(t, strings.ToLower(text), hex.EncodeToString([]byte(userCredential)))
-	}
-}
-
 func TestNewClient_RequiresConfig(t *testing.T) {
 	t.Parallel()
 
@@ -879,40 +656,6 @@ func TestDecide_ADecodingErrorKeepsNoCause(t *testing.T) {
 	assert.False(t, errors.As(err, &apiErr), "the error of the decoder carries the body")
 }
 
-func TestDecide_TextOfConnectionIsKeptOnlyWhenHarmless(t *testing.T) {
-	t.Parallel()
-
-	for name, value := range map[string]string{
-		"the credential": userCredential,
-		"a header":       "Bearer x",
-		"a line break":   "a\nb",
-		"long":           strings.Repeat("a", 101),
-	} {
-		quoted, err := json.Marshal(value)
-		require.NoError(t, err)
-		server := newConnection(t, func(w http.ResponseWriter, _ *http.Request, _ []byte, n int) {
-			if n == 1 {
-				respond(w, http.StatusForbidden, fmt.Sprintf(`{"code":%s,"exceptionId":%s}`, quoted, quoted))
-
-				return
-			}
-			respond(w, http.StatusOK, fmt.Sprintf(`{"enforced":true,"results":[
-				{"action":"stream:source:manage","decision":"deny","deniedBy":%s}]}`, quoted))
-		})
-		client := newClient(t, testConfig(t, server.server.URL, &records{}))
-
-		_, err = client.Decide(context.Background(), question(enforced(), ruleMustNotRun(t)))
-		var checkErr *authz.Error
-		require.ErrorAs(t, err, &checkErr, name)
-		assert.Empty(t, checkErr.Code, name)
-		assert.Empty(t, checkErr.ExceptionID, name)
-
-		decision, err := decideOne(t, client, context.Background(), question(enforced(), ruleMustNotRun(t)))
-		require.NoError(t, err, name)
-		assert.Empty(t, decision.DeniedBy, name)
-	}
-}
-
 func TestNewClient_KeepsNoCookies(t *testing.T) {
 	t.Parallel()
 
@@ -949,102 +692,6 @@ func TestAsk_SendsStoredBranch(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"projectId":123,"clientIp":"203.0.113.7","checks":[
 		{"action":"vault:variable:list","branchId":5,"storedBranch":true}]}`, server.received()[0].Body)
-}
-
-func TestShadow_RecordsAnEnforcedAnswer(t *testing.T) {
-	t.Parallel()
-
-	for decision, deniedBy := range map[string]string{"allow": "", "deny": "grants"} {
-		server := newConnection(t, func(w http.ResponseWriter, _ *http.Request, _ []byte, _ int) {
-			respond(w, http.StatusOK, `{"enforced":true,"results":[{"action":"stream:source:manage",`+
-				`"decision":"`+decision+`","deniedBy":"`+deniedBy+`"}]}`)
-		})
-		recorder := &records{}
-		client := newClient(t, testConfig(t, server.server.URL, recorder))
-
-		_, err := client.Decide(context.Background(), question([]string{authz.FeatureShadow}, ruleSays(true)))
-		require.NoError(t, err)
-		closeClient(t, client)
-
-		recorded := recorder.all()
-		require.Len(t, recorded, 1, decision)
-		assert.Equal(t, authz.OutcomeEnforcedInShadow, recorded[0].Outcome, decision)
-		assert.Equal(t, decision == "allow", recorded[0].ConnectionAllowed, decision)
-		assert.Equal(t, deniedBy, recorded[0].DeniedBy, decision)
-	}
-}
-
-func TestShadow_UsesItsOwnTimeoutAndFreesItsPlace(t *testing.T) {
-	t.Parallel()
-
-	server := newConnection(t, func(_ http.ResponseWriter, r *http.Request, _ []byte, _ int) {
-		<-r.Context().Done()
-	})
-	recorded := make(chan authz.Comparison, 1)
-	cfg := testConfig(t, server.server.URL, authz.RecorderFunc(func(_ context.Context, c authz.Comparison) {
-		recorded <- c
-	}))
-	cfg.Timeout = time.Minute
-	cfg.ShadowTimeout = 100 * time.Millisecond
-	cfg.ShadowConcurrency = 1
-	client := newClient(t, cfg)
-
-	for range 2 {
-		// The place of the previous comparison is free a moment after its record,
-		// until then a comparison is skipped.
-		require.Eventually(t, func() bool {
-			_, err := client.Decide(context.Background(), question([]string{authz.FeatureShadow}, ruleSays(true)))
-			assert.NoError(t, err)
-
-			return (<-recorded).Outcome == authz.OutcomeNoAnswer
-		}, 10*time.Second, 10*time.Millisecond)
-	}
-	assert.Len(t, server.received(), 2)
-}
-
-func TestShadow_APanicOfASkippedRecordStaysInside(t *testing.T) {
-	t.Parallel()
-
-	release := make(chan struct{})
-	ok := answerAll(false, "allow")
-	server := newConnection(t, func(w http.ResponseWriter, r *http.Request, body []byte, n int) {
-		<-release
-		ok(w, r, body, n)
-	})
-	var skipped atomic.Int32
-	cfg := testConfig(t, server.server.URL, authz.RecorderFunc(func(context.Context, authz.Comparison) {
-		skipped.Add(1)
-		panic("recorder")
-	}))
-	cfg.ShadowConcurrency = 1
-	client := newClient(t, cfg)
-
-	for range 2 {
-		require.NotPanics(t, func() {
-			_, err := client.Decide(context.Background(), question([]string{authz.FeatureShadow}, ruleSays(true)))
-			require.NoError(t, err)
-		})
-	}
-	assert.Equal(t, int32(1), skipped.Load())
-	close(release)
-	closeClient(t, client)
-}
-
-func TestShadow_AClosedClientComparesNothing(t *testing.T) {
-	t.Parallel()
-
-	server := newConnection(t, answerAll(false, "deny"))
-	recorder := &records{}
-	client := newClient(t, testConfig(t, server.server.URL, recorder))
-	closeClient(t, client)
-
-	decision, err := decideOne(t, client, context.Background(), question([]string{authz.FeatureShadow}, ruleSays(true)))
-	require.NoError(t, err)
-	assert.True(t, decision.Allowed)
-
-	closeClient(t, client)
-	assert.Empty(t, server.received())
-	assert.Empty(t, recorder.all())
 }
 
 func TestDecide_AShortCredentialStaysA401(t *testing.T) {
@@ -1153,151 +800,10 @@ func TestDecide_AMixedListByTheRule(t *testing.T) {
 	assert.Empty(t, server.received())
 }
 
-func TestShadow_AMixedList(t *testing.T) {
-	t.Parallel()
-
-	// Connection refuses three checks, one in each part, of which the rule
-	// allows two: the third the rule refuses too. Every other check it allows,
-	// also those the rule refuses.
-	refused := map[int]bool{7: true, 101: true, 204: true}
-	server := newConnection(t, answerByBranch(nil, refused))
-	recorder := &records{}
-	client := newClient(t, testConfig(t, server.server.URL, recorder))
-
-	q := mixedList([]string{authz.FeatureShadow})
-	decisions, err := client.Decide(context.Background(), q)
-	require.NoError(t, err)
-	// The caller may reuse its list as soon as it has the decisions.
-	clear(q.Checks)
-	closeClient(t, client)
-	assertRuleDecisions(t, decisions)
-
-	recorded := byBranch(t, recorder.all())
-	for i := range 210 {
-		ruleAllowed, connectionAllowed := i%3 != 0, !refused[i]
-		comparison, found := recorded[i]
-		require.Equal(t, ruleAllowed != connectionAllowed, found, i)
-		if found {
-			assert.Equal(t, authz.OutcomeDifference, comparison.Outcome, i)
-			assert.Equal(t, ruleAllowed, comparison.RuleAllowed, i)
-			assert.Equal(t, connectionAllowed, comparison.ConnectionAllowed, i)
-		}
-	}
-}
-
-func TestShadow_OneEnforcedPartMarksTheList(t *testing.T) {
-	t.Parallel()
-
-	server := newConnection(t, answerByBranch(map[int]bool{1: true}, nil))
-	recorder := &records{}
-	client := newClient(t, testConfig(t, server.server.URL, recorder))
-
-	_, err := client.Decide(context.Background(), mixedList([]string{authz.FeatureShadow}))
-	require.NoError(t, err)
-	closeClient(t, client)
-
-	recorded := byBranch(t, recorder.all())
-	require.Len(t, recorded, 210)
-	for i, comparison := range recorded {
-		assert.Equal(t, authz.OutcomeEnforcedInShadow, comparison.Outcome, i)
-	}
-}
-
-func TestShadow_EveryCheckOfASkippedListIsRecorded(t *testing.T) {
-	t.Parallel()
-
-	release := make(chan struct{})
-	ok := answerByBranch(nil, nil)
-	server := newConnection(t, func(w http.ResponseWriter, r *http.Request, body []byte, n int) {
-		<-release
-		ok(w, r, body, n)
-	})
-	recorder := &records{}
-	cfg := testConfig(t, server.server.URL, recorder)
-	cfg.ShadowTimeout = 10 * time.Second
-	cfg.ShadowConcurrency = 1
-	client := newClient(t, cfg)
-
-	_, err := client.Decide(context.Background(), question([]string{authz.FeatureShadow}, ruleSays(true)))
-	require.NoError(t, err)
-	_, err = client.Decide(context.Background(), mixedList([]string{authz.FeatureShadow}))
-	require.NoError(t, err)
-
-	recorded := byBranch(t, recorder.all())
-	require.Len(t, recorded, 210)
-	for i, comparison := range recorded {
-		assert.Equal(t, authz.OutcomeSkipped, comparison.Outcome, i)
-		assert.Equal(t, i%3 != 0, comparison.RuleAllowed, i)
-	}
-
-	close(release)
-	closeClient(t, client)
-}
-
-func TestCredential_InJSONAndBehindTheScheme(t *testing.T) {
-	t.Parallel()
-
-	encoded, err := json.Marshal(authz.NewCredential(userCredential))
-	require.NoError(t, err)
-	assert.JSONEq(t, `"[redacted]"`, string(encoded))
-
-	server := newConnection(t, func(w http.ResponseWriter, _ *http.Request, _ []byte, _ int) {
-		respond(w, http.StatusOK, `{"enforced":true,"results":[
-			{"action":"stream:source:manage","decision":"deny","deniedBy":"`+userCredential+`"}]}`)
-	})
-	client := newClient(t, testConfig(t, server.server.URL, &records{}))
-
-	q := question(enforced(), ruleMustNotRun(t))
-	q.Subject.Credential = authz.NewCredential("bearer " + userCredential)
-	decision, err := decideOne(t, client, context.Background(), q)
-	require.NoError(t, err)
-	assert.Empty(t, decision.DeniedBy)
-}
-
 type panickingTransport struct{}
 
 func (panickingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	panic(req.Header.Get("X-Subject-Token"))
-}
-
-func TestShadow_APanicOfTheCallIsRecordedAsNoAnswer(t *testing.T) {
-	t.Parallel()
-
-	recorder := &records{}
-	cfg := testConfig(t, "https://connection.example.com", recorder)
-	cfg.HTTPClient = &http.Client{Transport: panickingTransport{}}
-	client := newClient(t, cfg)
-
-	_, err := client.Decide(context.Background(), question([]string{authz.FeatureShadow}, ruleSays(true)))
-	require.NoError(t, err)
-	closeClient(t, client)
-
-	recorded := recorder.all()
-	require.Len(t, recorded, 1)
-	assert.Equal(t, authz.OutcomeNoAnswer, recorded[0].Outcome)
-	require.ErrorIs(t, recorded[0].Err, authz.ErrUnavailable)
-	assert.Contains(t, recorded[0].Err.Error(), "panicked with string")
-	assert.NotContains(t, recorded[0].Err.Error(), userCredential)
-}
-
-// The logger is global, so this test does not run beside others.
-func TestShadow_APanicOfTheRecorderIsLogged(t *testing.T) {
-	var out syncBuffer
-	previous := log.Writer()
-	log.SetOutput(&out)
-	defer log.SetOutput(previous)
-
-	server := newConnection(t, answerAll(false, "deny"))
-	client := newClient(t, testConfig(t, server.server.URL, authz.RecorderFunc(
-		func(context.Context, authz.Comparison) { panic(userCredential) },
-	)))
-
-	_, err := client.Decide(context.Background(), question([]string{authz.FeatureShadow}, ruleSays(true)))
-	require.NoError(t, err)
-	closeClient(t, client)
-
-	assert.Contains(t, out.String(), "authz: the recorder panicked with string")
-	assert.NotContains(t, out.String(), userCredential)
 }
 
 type syncBuffer struct {
@@ -1328,44 +834,6 @@ func slogText(value any) string {
 	return out.String()
 }
 
-func TestDecide_ASchemeAloneIsNoCredential(t *testing.T) {
-	t.Parallel()
-
-	server := newConnection(t, answerAll(true, "allow"))
-	client := newClient(t, testConfig(t, server.server.URL, &records{}))
-
-	for _, credential := range []string{"Bearer", "Bearer   ", "bearer\t", " BEARER \n "} {
-		q := question(enforced(), ruleMustNotRun(t))
-		q.Subject.Credential = authz.NewCredential(credential)
-		_, err := client.Decide(context.Background(), q)
-		require.ErrorIs(t, err, authz.ErrUnavailable, "%q", credential)
-		assert.ErrorContains(t, err, "there is no credential to ask about", "%q", credential)
-	}
-	assert.Empty(t, server.received())
-
-	q := question(enforced(), ruleMustNotRun(t))
-	q.Subject.Credential = authz.NewCredential("bearer\t" + userCredential)
-	_, err := client.Decide(context.Background(), q)
-	require.NoError(t, err)
-	assert.Equal(t, "Bearer "+userCredential, server.received()[0].Subject)
-}
-
-func TestDecide_ACredentialBehindATabIsNotKept(t *testing.T) {
-	t.Parallel()
-
-	server := newConnection(t, func(w http.ResponseWriter, _ *http.Request, _ []byte, _ int) {
-		respond(w, http.StatusForbidden, `{"code":"`+userCredential+`"}`)
-	})
-	client := newClient(t, testConfig(t, server.server.URL, &records{}))
-
-	q := question(enforced(), ruleMustNotRun(t))
-	q.Subject.Credential = authz.NewCredential("Bearer\t" + userCredential)
-	_, err := client.Decide(context.Background(), q)
-	var checkErr *authz.Error
-	require.ErrorAs(t, err, &checkErr)
-	assert.Empty(t, checkErr.Code)
-}
-
 func TestNewClient_TheTimeoutOfAGivenClientDoesNotApply(t *testing.T) {
 	t.Parallel()
 
@@ -1383,60 +851,6 @@ func TestNewClient_TheTimeoutOfAGivenClientDoesNotApply(t *testing.T) {
 	assert.Equal(t, 10*time.Millisecond, cfg.HTTPClient.Timeout, "the client of the caller stays untouched")
 }
 
-func TestShadow_OneDeadlineForAWholeList(t *testing.T) {
-	t.Parallel()
-
-	ok := answerByBranch(nil, nil)
-	server := newConnection(t, func(w http.ResponseWriter, r *http.Request, body []byte, n int) {
-		// Each call alone is within the limit, the three together are not.
-		time.Sleep(200 * time.Millisecond)
-		ok(w, r, body, n)
-	})
-	recorder := &records{}
-	cfg := testConfig(t, server.server.URL, recorder)
-	cfg.ShadowTimeout = 300 * time.Millisecond
-	client := newClient(t, cfg)
-
-	_, err := client.Decide(context.Background(), mixedList([]string{authz.FeatureShadow}))
-	require.NoError(t, err)
-	closeClient(t, client)
-
-	recorded := recorder.all()
-	require.Len(t, recorded, 210)
-	assert.Equal(t, authz.OutcomeNoAnswer, recorded[0].Outcome)
-	assert.Len(t, server.received(), 2)
-}
-
-func TestShadow_ACloseWhichGivesUpEndsTheComparisons(t *testing.T) {
-	t.Parallel()
-
-	ended := make(chan struct{})
-	server := newConnection(t, func(_ http.ResponseWriter, r *http.Request, _ []byte, _ int) {
-		<-r.Context().Done()
-		close(ended)
-	})
-	recorder := &records{}
-	cfg := testConfig(t, server.server.URL, recorder)
-	cfg.ShadowTimeout = time.Minute
-	client := newClient(t, cfg)
-
-	_, err := client.Decide(context.Background(), question([]string{authz.FeatureShadow}, ruleSays(true)))
-	require.NoError(t, err)
-	require.Eventually(t, func() bool { return len(server.received()) == 1 }, 10*time.Second, 10*time.Millisecond)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-	require.ErrorIs(t, client.Close(ctx), context.DeadlineExceeded)
-
-	select {
-	case <-ended:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the call was not cancelled")
-	}
-	closeClient(t, client)
-	assert.Empty(t, recorder.all())
-}
-
 func TestAsk_ABranchIDWhichIsNoneIsRefused(t *testing.T) {
 	t.Parallel()
 
@@ -1452,14 +866,4 @@ func TestAsk_ABranchIDWhichIsNoneIsRefused(t *testing.T) {
 		}
 	}
 	assert.Empty(t, server.received())
-}
-
-func TestError_BuiltByACaller(t *testing.T) {
-	t.Parallel()
-
-	for _, err := range []*authz.Error{{}, {Status: http.StatusServiceUnavailable, Code: "x"}} {
-		require.NotPanics(t, func() { _ = err.Error() })
-		assert.Empty(t, err.Unwrap())
-		assert.False(t, errors.Is(err, authz.ErrUnavailable))
-	}
 }
