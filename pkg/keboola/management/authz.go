@@ -56,13 +56,30 @@ func (b AuthzBranch) Valid() bool {
 	return !b.named || b.isDefault || b.id > 0
 }
 
-// MarshalJSON writes the branch id as a number and the default branch as "default".
-func (b AuthzBranch) MarshalJSON() ([]byte, error) {
-	if b.isDefault {
-		return []byte(`"default"`), nil
+// String implements fmt.Stringer: the branch id, "default", or "none" where no
+// branch is named.
+func (b AuthzBranch) String() string {
+	switch {
+	case !b.named:
+		return "none"
+	case b.isDefault:
+		return "default"
+	default:
+		return strconv.Itoa(b.id)
 	}
+}
 
-	return []byte(strconv.Itoa(b.id)), nil
+// MarshalJSON writes the branch id as a number, the default branch as "default"
+// and no branch as null.
+func (b AuthzBranch) MarshalJSON() ([]byte, error) {
+	switch {
+	case !b.named:
+		return []byte("null"), nil
+	case b.isDefault:
+		return []byte(`"default"`), nil
+	default:
+		return []byte(strconv.Itoa(b.id)), nil
+	}
 }
 
 // AuthzCheck asks about one action. Which of the other fields an action takes

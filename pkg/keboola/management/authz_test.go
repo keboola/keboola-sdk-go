@@ -62,3 +62,25 @@ func TestAuthzCheck_ANamedBranchIsNeverDropped(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"action":"a"}`, string(encoded))
 }
+
+func TestAuthzBranch_ShowsWhatItNames(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		branch     management.AuthzBranch
+		text, json string
+	}{
+		"no branch": {management.AuthzBranch{}, "none", "null"},
+		"default":   {management.AuthzDefaultBranch(), "default", `"default"`},
+		"an id":     {management.AuthzBranchID(5), "5", "5"},
+		"id zero":   {management.AuthzBranchID(0), "0", "0"},
+	}
+	for name, tc := range cases {
+		assert.Equal(t, tc.text, fmt.Sprint(tc.branch), name)
+
+		// Without omitzero, as a record of a service would hold it.
+		encoded, err := json.Marshal(struct{ Branch management.AuthzBranch }{tc.branch})
+		require.NoError(t, err, name)
+		assert.JSONEq(t, `{"Branch":`+tc.json+`}`, string(encoded), name)
+	}
+}
