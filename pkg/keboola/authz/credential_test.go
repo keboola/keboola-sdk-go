@@ -2,7 +2,6 @@ package authz_test
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -12,7 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola/authz"
-	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola/management"
 )
 
 func TestDecide_ADecodingErrorKeepsNoCause(t *testing.T) {
@@ -26,8 +24,10 @@ func TestDecide_ADecodingErrorKeepsNoCause(t *testing.T) {
 	_, err := client.Decide(context.Background(), question(enforced(), ruleMustNotRun(t)))
 	require.ErrorIs(t, err, authz.ErrUnavailable)
 
-	var apiErr *management.GenericOpenAPIError
-	assert.False(t, errors.As(err, &apiErr), "the error of the decoder carries the body")
+	var checkErr *authz.Error
+	require.ErrorAs(t, err, &checkErr)
+	// The error of the decoder can quote the body, so there is no cause at all.
+	assert.Equal(t, []error{authz.ErrUnavailable}, checkErr.Unwrap())
 }
 
 func TestDecide_AShortCredentialStaysA401(t *testing.T) {
