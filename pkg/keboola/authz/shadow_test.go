@@ -124,6 +124,38 @@ func TestShadow_NoAnswerIsOnlyRecorded(t *testing.T) {
 	}
 }
 
+// The deadline of the call is not that of the record: a Recorder which honours
+// its context must still be able to write that there was no answer. It gets the
+// values of the request, also after the request has ended.
+func TestShadow_ARecordIsWrittenWithTheContextOfTheRequest(t *testing.T) {
+	t.Parallel()
+
+	type key struct{}
+
+	server := newConnection(t, func(_ http.ResponseWriter, r *http.Request, _ []byte, _ int) {
+		<-r.Context().Done()
+	})
+	type seen struct {
+		err     error
+		value   any
+		outcome authz.Outcome
+	}
+	recorded := make(chan seen, 1)
+	cfg := testConfig(t, server.server.URL, authz.RecorderFunc(func(ctx context.Context, c authz.Comparison) {
+		recorded <- seen{ctx.Err(), ctx.Value(key{}), c.Outcome}
+	}))
+	cfg.ShadowTimeout = 100 * time.Millisecond
+	client := newClient(t, cfg)
+
+	ctx, cancel := context.WithCancel(context.WithValue(context.Background(), key{}, "of the request"))
+	_, err := client.Decide(ctx, question([]string{authz.FeatureShadow}, ruleSays(true)))
+	require.NoError(t, err)
+	cancel()
+
+	assert.Equal(t, seen{nil, "of the request", authz.OutcomeNoAnswer}, <-recorded)
+	closeClient(t, client)
+}
+
 func TestShadow_TheRequestDoesNotWait(t *testing.T) {
 	t.Parallel()
 
