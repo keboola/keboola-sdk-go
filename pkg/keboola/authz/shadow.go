@@ -132,7 +132,8 @@ func (c *Client) compare(ctx context.Context, subject Subject, checks []Check, d
 	select {
 	case c.shadowSlots <- struct{}{}:
 		checks = slices.Clone(checks)
-		comparisons := newComparisons(subject, checks, decisions, OutcomeDifference)
+		// The answer says which outcome each of them has.
+		comparisons := newComparisons(subject, checks, decisions, "")
 		go func() {
 			defer c.shadowWait.Done()
 			defer func() { <-c.shadowSlots }()
