@@ -414,11 +414,12 @@ func TestDecide_WhatCannotBeAskedIsUnavailable(t *testing.T) {
 	client := newClient(t, testConfig(t, server.server.URL, &records{}))
 
 	changes := map[string]func(*authz.Subject){
-		"no project":    func(s *authz.Subject) { s.ProjectID = 0 },
-		"no credential": func(s *authz.Subject) { s.Credential = authz.NewCredential(" ") },
-		"no address":    func(s *authz.Subject) { s.ClientIP = "" },
-		"bad address":   func(s *authz.Subject) { s.ClientIP = "10.0.0.1, 10.0.0.2" },
-		"zoned address": func(s *authz.Subject) { s.ClientIP = "::1%foo, 10.0.0.2" },
+		"no project":      func(s *authz.Subject) { s.ProjectID = 0 },
+		"no credential":   func(s *authz.Subject) { s.Credential = authz.NewCredential(" ") },
+		"zero credential": func(s *authz.Subject) { s.Credential = authz.Credential{} },
+		"no address":      func(s *authz.Subject) { s.ClientIP = "" },
+		"bad address":     func(s *authz.Subject) { s.ClientIP = "10.0.0.1, 10.0.0.2" },
+		"zoned address":   func(s *authz.Subject) { s.ClientIP = "::1%foo, 10.0.0.2" },
 	}
 	for name, change := range changes {
 		q := question(enforced(), ruleMustNotRun(t))
