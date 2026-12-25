@@ -292,6 +292,27 @@ func TestAsk_OneFailedPartFailsTheWhole(t *testing.T) {
 	assert.Nil(t, results)
 }
 
+func TestAsk_EveryPartOfADecidingListMustBeEnforced(t *testing.T) {
+	t.Parallel()
+
+	for _, part := range []int{1, 2, 3} {
+		server := newConnection(t, func(w http.ResponseWriter, r *http.Request, body []byte, n int) {
+			answerAll(n != part, "allow")(w, r, body, n)
+		})
+		client := newClient(t, testConfig(t, server.server.URL, &records{}))
+
+		checks := make([]authz.Check, 201)
+		for i := range checks {
+			checks[i] = authz.Check{Action: authz.ActionJobList}
+		}
+
+		results, err := client.Ask(context.Background(), subject(), checks)
+		require.ErrorIs(t, err, authz.ErrNotEnforced, "part %d", part)
+		assert.Nil(t, results, "part %d", part)
+		assert.Len(t, server.received(), part, "no part is asked after it")
+	}
+}
+
 func TestNewClient_RequiresConfig(t *testing.T) {
 	t.Parallel()
 
