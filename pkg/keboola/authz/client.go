@@ -268,7 +268,10 @@ func (c *Client) ask(
 		// An answer for comparison only says that Connection does not hold the
 		// project for enforced.
 		if deciding && !answer.enforced {
-			return nil, false, unavailable("the answer is not enforced")
+			notEnforced := unavailable("the answer is not enforced")
+			notEnforced.notEnforced = true
+
+			return nil, false, notEnforced
 		}
 
 		enforced = enforced || answer.enforced
@@ -416,10 +419,10 @@ func statusError(status int, err error, credential Credential) *Error {
 		}
 		if json.Unmarshal(apiErr.Body(), &body) == nil {
 			out.Code, out.ExceptionID = keep(body.Code, credential), keep(body.ExceptionID, credential)
-			// The one code which decides is compared as sent: a very short
-			// credential can be a part of it, and keep would drop it then.
-			if body.Code == codeSubjectInvalid {
-				out.Code = codeSubjectInvalid
+			// The codes which decide are compared as sent: a very short
+			// credential can be a part of one, and keep would drop it then.
+			if body.Code == codeSubjectInvalid || body.Code == codeProjectNotEnforced {
+				out.Code = body.Code
 			}
 		}
 	}
@@ -427,6 +430,8 @@ func statusError(status int, err error, credential Credential) *Error {
 	if status == http.StatusUnauthorized && out.Code == codeSubjectInvalid {
 		out.kind = ErrSubjectInvalid
 	}
+	// A failure of the server is an outage, whatever code it carries.
+	out.notEnforced = status < http.StatusInternalServerError && out.Code == codeProjectNotEnforced
 
 	return out
 }

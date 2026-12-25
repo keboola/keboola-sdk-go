@@ -12,13 +12,23 @@ var (
 	// ErrSubjectInvalid means the credential of the user is unknown, expired or
 	// revoked. The service answers HTTP 401.
 	ErrSubjectInvalid = errors.New("credential is not accepted")
+	// ErrNotEnforced means Connection answered that the project does not enforce
+	// the check, which tells it from an outage. An error which matches it matches
+	// ErrUnavailable too.
+	ErrNotEnforced = errors.New("the project does not enforce the check")
 )
 
-// codeSubjectInvalid is the only error of Connection which is about the user.
-const codeSubjectInvalid = "authz.subjectInvalid"
+const (
+	// codeSubjectInvalid is the only error of Connection which is about the user.
+	codeSubjectInvalid = "authz.subjectInvalid"
+	// codeProjectNotEnforced refuses to decide for a project which does not
+	// enforce the check.
+	codeProjectNotEnforced = "authz.projectNotEnforced"
+)
 
 // Error describes a check which gave no decision. It matches ErrUnavailable or
-// ErrSubjectInvalid with errors.Is.
+// ErrSubjectInvalid with errors.Is, and in the case of ErrNotEnforced that one
+// as well.
 //
 // It never carries the body of an answer of Connection.
 type Error struct {
@@ -28,9 +38,15 @@ type Error struct {
 	Code        string
 	ExceptionID string
 
-	kind   error
-	reason string
-	cause  error
+	kind        error
+	reason      string
+	cause       error
+	notEnforced bool
+}
+
+// Is matches ErrNotEnforced, which comes on top of the kind of the error.
+func (e *Error) Is(target error) bool {
+	return e.notEnforced && target == ErrNotEnforced
 }
 
 // Error implements the error interface.

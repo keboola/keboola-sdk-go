@@ -104,6 +104,71 @@ func TestDecide_TextOfConnectionIsKeptOnlyWhenHarmless(t *testing.T) {
 	}
 }
 
+func TestDecide_ANotEnforcedProjectIsToldFromAnOutage(t *testing.T) {
+	t.Parallel()
+
+	const allow = `"results":[{"action":"stream:source:manage","decision":"allow"}]`
+	code := `{"code":"authz.projectNotEnforced"}`
+
+	cases := []struct {
+		name        string
+		status      int
+		body        string
+		notEnforced bool
+		kind        error
+	}{
+		{"200 which is not enforced", 200, `{"enforced":false,` + allow + `}`, true, authz.ErrUnavailable},
+		{"400 with the code", 400, code, true, authz.ErrUnavailable},
+		{"403 with the code", 403, code, true, authz.ErrUnavailable},
+		{"409 with the code", 409, code, true, authz.ErrUnavailable},
+		{"500 with the code", 500, code, false, authz.ErrUnavailable},
+		{"503 with the code", 503, code, false, authz.ErrUnavailable},
+		{"500", 500, `{}`, false, authz.ErrUnavailable},
+		{"another code", 400, `{"code":"authz.resourceMismatch"}`, false, authz.ErrUnavailable},
+		{"subject invalid", 401, `{"code":"authz.subjectInvalid"}`, false, authz.ErrSubjectInvalid},
+		{"200 without enforced", 200, `{` + allow + `}`, false, authz.ErrUnavailable},
+		{"200 which does not fit", 200, `{"enforced":false,"results":[]}`, false, authz.ErrUnavailable},
+		{"200 which cannot be read", 200, `<html>`, false, authz.ErrUnavailable},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			server := newConnection(t, func(w http.ResponseWriter, _ *http.Request, _ []byte, _ int) {
+				respond(w, tc.status, tc.body)
+			})
+			client := newClient(t, testConfig(t, server.server.URL, &records{}))
+
+			// A short credential which the code holds does not hide the code.
+			for _, credential := range []string{userCredential, "authz"} {
+				q := question(enforced(), ruleMustNotRun(t))
+				q.Subject.Credential = authz.NewCredential(credential)
+
+				_, err := client.Decide(context.Background(), q)
+				require.ErrorIs(t, err, tc.kind)
+				assert.Equal(t, tc.notEnforced, errors.Is(err, authz.ErrNotEnforced), credential)
+
+				_, err = client.Ask(context.Background(), q.Subject, q.Checks)
+				assert.Equal(t, tc.notEnforced, errors.Is(err, authz.ErrNotEnforced), credential)
+			}
+		})
+	}
+
+	t.Run("no answer", func(t *testing.T) {
+		t.Parallel()
+
+		server := newConnection(t, func(http.ResponseWriter, *http.Request, []byte, int) {
+			panic(http.ErrAbortHandler)
+		})
+		client := newClient(t, testConfig(t, server.server.URL, &records{}))
+
+		_, err := client.Decide(context.Background(), question(enforced(), ruleMustNotRun(t)))
+		require.ErrorIs(t, err, authz.ErrUnavailable)
+		assert.NotErrorIs(t, err, authz.ErrNotEnforced)
+	})
+}
+
 func TestError_BuiltByACaller(t *testing.T) {
 	t.Parallel()
 
