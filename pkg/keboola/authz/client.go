@@ -72,6 +72,9 @@ type Client struct {
 	shadowTimeout time.Duration
 	recorder      Recorder
 	disabled      bool
+	// ownTransport is the clone of the default transport, which only this
+	// Client uses. It is nil where the transport is shared with others.
+	ownTransport *http.Transport
 
 	// shadowStop is done when Close gave up waiting: running comparisons end.
 	shadowStop  context.Context
@@ -125,10 +128,11 @@ func NewClient(cfg Config) (*Client, error) {
 	}
 	// A service may have put a RoundTripper of its own in the place of the
 	// default transport, that one stays as it is.
+	var ownTransport *http.Transport
 	if transport, ok := http.DefaultTransport.(*http.Transport); ok && httpClient.Transport == nil {
-		transport = transport.Clone()
-		transport.MaxIdleConnsPerHost = maxIdleConnsPerHost
-		httpClient.Transport = transport
+		ownTransport = transport.Clone()
+		ownTransport.MaxIdleConnsPerHost = maxIdleConnsPerHost
+		httpClient.Transport = ownTransport
 	}
 	httpClient.Jar = nil
 	// Each call has its own deadline, the one of a given client must not cut it short.
@@ -151,6 +155,7 @@ func NewClient(cfg Config) (*Client, error) {
 	shadowStop, stopShadow := context.WithCancel(context.Background())
 
 	return &Client{
+		ownTransport:  ownTransport,
 		shadowStop:    shadowStop,
 		stopShadow:    stopShadow,
 		api:           apiClient.AuthzAPI(),

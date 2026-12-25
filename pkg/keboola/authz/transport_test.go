@@ -129,6 +129,54 @@ func TestShadow_TheCallCarriesTheValuesOfTheRequest(t *testing.T) {
 	closeClient(t, client)
 }
 
+// Close closes the connections of a transport the Client made, never those of a
+// transport the service gave.
+func TestClose_ClosesTheIdleConnectionsOfItsOwnTransport(t *testing.T) {
+	t.Parallel()
+
+	given := http.DefaultTransport.(*http.Transport).Clone()
+	t.Cleanup(given.CloseIdleConnections)
+
+	for name, tc := range map[string]struct {
+		httpClient *http.Client
+		closed     bool
+	}{
+		"own":   {nil, true},
+		"given": {&http.Client{Transport: given}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			closed := make(chan struct{}, 1)
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				answerAll(true, "allow")(w, r, body, 0)
+			}))
+			server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+				if state == http.StateClosed {
+					closed <- struct{}{}
+				}
+			}
+			server.Start()
+			t.Cleanup(server.Close)
+
+			cfg := testConfig(t, server.URL, &records{})
+			cfg.HTTPClient = tc.httpClient
+			client := newClient(t, cfg)
+			_, err := client.Ask(context.Background(), subject(), []authz.Check{{Action: authz.ActionJobList}})
+			require.NoError(t, err)
+			closeClient(t, client)
+
+			select {
+			case <-closed:
+				assert.True(t, tc.closed, "a connection of a given transport was closed")
+			case <-time.After(time.Second):
+				assert.False(t, tc.closed, "the idle connection stayed open")
+			}
+		})
+	}
+}
+
 func TestNewClient_KeepsIdleConnectionsOfTheDefaultTransport(t *testing.T) {
 	t.Parallel()
 

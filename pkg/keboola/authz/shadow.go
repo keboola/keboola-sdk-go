@@ -62,14 +62,21 @@ func (f RecorderFunc) RecordAuthzComparison(ctx context.Context, comparison Comp
 	f(ctx, comparison)
 }
 
-func newComparison(subject Subject, check Check, ruleAllowed bool) Comparison {
-	return Comparison{
-		ProjectID:   subject.ProjectID,
-		Action:      check.Action,
-		Branch:      check.BranchID,
-		ComponentID: check.ComponentID,
-		RuleAllowed: ruleAllowed,
+// newComparisons prepares one record per check.
+func newComparisons(subject Subject, checks []Check, decisions []Decision, outcome Outcome) []Comparison {
+	comparisons := make([]Comparison, len(checks))
+	for i, check := range checks {
+		comparisons[i] = Comparison{
+			Outcome:     outcome,
+			ProjectID:   subject.ProjectID,
+			Action:      check.Action,
+			Branch:      check.BranchID,
+			ComponentID: check.ComponentID,
+			RuleAllowed: decisions[i].Allowed,
+		}
 	}
+
+	return comparisons
 }
 
 // record gives a comparison to the Recorder. A panic of the Recorder stays here.
@@ -78,105 +85,81 @@ func (c *Client) record(ctx context.Context, comparison Comparison) {
 	c.recorder.RecordAuthzComparison(ctx, comparison)
 }
 
-// recordSwitchedOff records the decisions of the rule in the request itself. A
-// closed Client records nothing, and Close waits for a record being written.
-func (c *Client) recordSwitchedOff(ctx context.Context, subject Subject, checks []Check, decisions []Decision) {
+// begin counts work which may write records, so that Close waits for it. It
+// returns false on a closed Client, which records nothing. Every true needs one
+// c.shadowWait.Done.
+func (c *Client) begin() bool {
 	c.shadowLock.Lock()
+	defer c.shadowLock.Unlock()
 	if c.closed {
-		c.shadowLock.Unlock()
-
-		return
+		return false
 	}
 	c.shadowWait.Add(1)
-	c.shadowLock.Unlock()
-	defer c.shadowWait.Done()
 
-	for i, check := range checks {
-		// Close gave up waiting, the service expects no record any more.
+	return true
+}
+
+// recordAll is the only way to the Recorder. After a Close which gave up
+// waiting the service expects no record any more.
+func (c *Client) recordAll(ctx context.Context, comparisons []Comparison) {
+	for _, comparison := range comparisons {
 		if c.shadowStop.Err() != nil {
 			return
 		}
-		comparison := newComparison(subject, check, decisions[i].Allowed)
-		comparison.Outcome = OutcomeSwitchedOff
 		c.record(ctx, comparison)
 	}
 }
 
-// compare asks Connection in the background, so the request neither waits for
-// the call nor fails because of it.
-func (c *Client) compare(ctx context.Context, subject Subject, checks []Check, decisions []Decision) {
-	ctx = context.WithoutCancel(ctx)
-	checks = slices.Clone(checks)
-	comparisons := make([]Comparison, len(checks))
-	for i, check := range checks {
-		comparisons[i] = newComparison(subject, check, decisions[i].Allowed)
+// recordSwitchedOff records the decisions of the rule in the request itself.
+func (c *Client) recordSwitchedOff(ctx context.Context, subject Subject, checks []Check, decisions []Decision) {
+	if !c.begin() {
+		return
 	}
+	defer c.shadowWait.Done()
 
-	c.start(
-		func() { c.runComparison(ctx, subject, checks, comparisons) },
-		func() {
-			for _, comparison := range comparisons {
-				// Close gave up waiting, the service expects no record any more.
-				if c.shadowStop.Err() != nil {
-					return
-				}
-				comparison.Outcome = OutcomeSkipped
-				c.record(ctx, comparison)
-			}
-		},
-	)
+	c.recordAll(ctx, newComparisons(subject, checks, decisions, OutcomeSwitchedOff))
 }
 
-// start runs a comparison in the background, or skipped in the calling
-// goroutine if too many are running. Close waits for both. A closed Client runs
-// neither: there is nothing to record.
-func (c *Client) start(comparison, skipped func()) {
-	c.shadowLock.Lock()
-	if c.closed {
-		c.shadowLock.Unlock()
-
+// compare asks Connection in the background, so the request neither waits for
+// the call nor fails because of it. If too many comparisons are running, it
+// records in the request itself that this one is skipped.
+func (c *Client) compare(ctx context.Context, subject Subject, checks []Check, decisions []Decision) {
+	if !c.begin() {
 		return
 	}
 
+	ctx = context.WithoutCancel(ctx)
 	select {
 	case c.shadowSlots <- struct{}{}:
-		c.shadowWait.Go(func() {
+		checks = slices.Clone(checks)
+		comparisons := newComparisons(subject, checks, decisions, OutcomeDifference)
+		go func() {
+			defer c.shadowWait.Done()
 			defer func() { <-c.shadowSlots }()
-			defer logPanic("a comparison")
-			comparison()
-		})
-		c.shadowLock.Unlock()
+			c.recordAll(ctx, c.found(ctx, subject, checks, comparisons))
+		}()
 	default:
-		c.shadowWait.Add(1)
-		c.shadowLock.Unlock()
 		defer c.shadowWait.Done()
-
-		skipped()
+		c.recordAll(ctx, newComparisons(subject, checks, decisions, OutcomeSkipped))
 	}
 }
 
-func (c *Client) runComparison(ctx context.Context, subject Subject, checks []Check, comparisons []Comparison) {
-	// A record is written with the context of the request, the call has a deadline.
-	callCtx, cancel := context.WithTimeout(ctx, c.shadowTimeout)
+// found asks Connection and returns the comparisons which are worth a record.
+func (c *Client) found(ctx context.Context, subject Subject, checks []Check, comparisons []Comparison) []Comparison {
+	ctx, cancel := context.WithTimeout(ctx, c.shadowTimeout)
 	defer cancel()
 	defer context.AfterFunc(c.shadowStop, cancel)()
 
-	results, enforced, err := c.askForComparison(callCtx, subject, checks)
+	results, enforced, err := c.askForComparison(ctx, subject, checks)
 
+	var found []Comparison
 	for i, comparison := range comparisons {
-		// The service is shutting down, it expects no record any more.
-		if c.shadowStop.Err() != nil {
-			return
-		}
-
-		if err != nil {
+		switch {
+		case err != nil:
 			comparison.Outcome, comparison.Err = OutcomeNoAnswer, err
-			c.record(ctx, comparison)
+			found = append(found, comparison)
 
 			continue
-		}
-
-		switch {
 		case enforced && !deniesByRole(results[i]):
 			comparison.Outcome = OutcomeEnforcedInShadow
 		case results[i].Allowed != comparison.RuleAllowed:
@@ -186,8 +169,10 @@ func (c *Client) runComparison(ctx context.Context, subject Subject, checks []Ch
 		}
 
 		comparison.ConnectionAllowed, comparison.DeniedBy = results[i].Allowed, results[i].DeniedBy
-		c.record(ctx, comparison)
+		found = append(found, comparison)
 	}
+
+	return found
 }
 
 // deniesByRole reports the answer which Connection gives as enforced at every
@@ -223,7 +208,12 @@ func logPanic(where string) {
 
 // Close stops new comparisons and waits for the running ones, up to the end of
 // the context. Those still running then are cancelled and record nothing more.
+// The idle connections of a transport the Client made itself are closed.
 func (c *Client) Close(ctx context.Context) error {
+	if c.ownTransport != nil {
+		defer c.ownTransport.CloseIdleConnections()
+	}
+
 	c.shadowLock.Lock()
 	c.closed = true
 	c.shadowLock.Unlock()
