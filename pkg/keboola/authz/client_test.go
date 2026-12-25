@@ -333,9 +333,11 @@ func TestDisabled_CloseWaitsForARecordBeingWritten(t *testing.T) {
 	t.Parallel()
 
 	writing, release := make(chan struct{}), make(chan struct{})
+	var written atomic.Bool
 	client, err := authz.Disabled(authz.RecorderFunc(func(context.Context, authz.Comparison) {
 		close(writing)
 		<-release
+		written.Store(true)
 	}))
 	require.NoError(t, err)
 
@@ -346,12 +348,15 @@ func TestDisabled_CloseWaitsForARecordBeingWritten(t *testing.T) {
 	}()
 	<-writing
 
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	require.ErrorIs(t, client.Close(ctx), context.Canceled)
+	// The context is alive when Close is called, so only a Close which waits
+	// for the record can see it end.
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	require.ErrorIs(t, client.Close(ctx), context.DeadlineExceeded)
 
 	close(release)
 	closeClient(t, client)
+	assert.True(t, written.Load())
 	require.NoError(t, <-decided)
 }
 
