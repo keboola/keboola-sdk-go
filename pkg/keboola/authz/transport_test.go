@@ -2,11 +2,13 @@ package authz_test
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -192,6 +194,63 @@ func TestClose_ClosesTheIdleConnectionsOfItsOwnTransport(t *testing.T) {
 				assert.False(t, tc.closed, "the idle connection stayed open")
 			}
 		})
+	}
+}
+
+// A body which breaks off is a failure of the transport at every status: the call
+// is repeated, and without an answer it is refused.
+func TestDecide_ABodyWhichBreaksOffIsRepeatedAtEveryStatus(t *testing.T) {
+	t.Parallel()
+
+	for _, status := range []int{200, 400, 401, 403, 500, 503} {
+		for name, recovers := range map[string]bool{"once": true, "twice": false} {
+			t.Run(fmt.Sprintf("%d %s", status, name), func(t *testing.T) {
+				t.Parallel()
+
+				ok := answerAll(true, "allow")
+				server := newConnection(t, func(w http.ResponseWriter, r *http.Request, body []byte, n int) {
+					if n > 1 && recovers {
+						ok(w, r, body, n)
+
+						return
+					}
+					w.Header().Set("Content-Length", "1000")
+					respond(w, status, `{"code":"authz.subjectInvalid"`)
+				})
+				client := newClient(t, testConfig(t, server.server.URL, &records{}))
+
+				decision, err := decideOne(t, client, context.Background(), question(enforced(), ruleMustNotRun(t)))
+				assert.Len(t, server.received(), 2)
+				assert.Equal(t, recovers, decision.Allowed)
+				if recovers {
+					require.NoError(t, err)
+
+					return
+				}
+				require.ErrorIs(t, err, authz.ErrUnavailable)
+				require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+				var checkErr *authz.Error
+				require.ErrorAs(t, err, &checkErr)
+				assert.Equal(t, status, checkErr.Status)
+			})
+		}
+	}
+}
+
+// An answer which is too large would be as large again.
+func TestDecide_ATooLargeRefusalIsNotRepeated(t *testing.T) {
+	t.Parallel()
+
+	for _, status := range []int{200, 400, 401} {
+		server := newConnection(t, func(w http.ResponseWriter, _ *http.Request, _ []byte, _ int) {
+			respond(w, status, strings.Repeat(" ", 1<<20+1))
+		})
+		client := newClient(t, testConfig(t, server.server.URL, &records{}))
+
+		decision, err := decideOne(t, client, context.Background(), question(enforced(), ruleMustNotRun(t)))
+		require.ErrorIs(t, err, authz.ErrUnavailable, status)
+		assert.False(t, decision.Allowed, status)
+		assert.Len(t, server.received(), 1, status)
 	}
 }
 

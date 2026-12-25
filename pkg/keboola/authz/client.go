@@ -360,8 +360,6 @@ func (c *Client) call(
 		return answer{}, err
 	case status == 0:
 		return answer{}, &Error{kind: ErrUnavailable, reason: "no answer", cause: err, transport: true}
-	case status != http.StatusOK:
-		return answer{}, statusError(status, body, credential)
 	case err != nil:
 		out := &Error{kind: ErrUnavailable, reason: "the answer cannot be read", Status: status}
 		if !errors.Is(err, errTooLarge) {
@@ -369,6 +367,8 @@ func (c *Client) call(
 		}
 
 		return answer{}, out
+	case status != http.StatusOK:
+		return answer{}, statusError(status, body, credential)
 	}
 
 	// The message of a decoding error can quote the body, so it is not kept.
