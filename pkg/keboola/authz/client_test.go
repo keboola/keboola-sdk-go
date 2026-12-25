@@ -195,6 +195,17 @@ func TestDecide_WhatCannotBeAskedIsUnavailable(t *testing.T) {
 	_, err := client.Ask(context.Background(), subject(), nil)
 	require.ErrorIs(t, err, authz.ErrUnavailable)
 
+	negative := subject()
+	negative.ProjectID = -1
+	_, err = client.Ask(context.Background(), negative, []authz.Check{{Action: "queue:job:list"}})
+	require.ErrorIs(t, err, authz.ErrUnavailable)
+
+	// Every check is looked at, not only the first.
+	_, err = client.Ask(context.Background(), subject(), []authz.Check{
+		{Action: "queue:job:list"}, {Action: "queue:job:run", BranchID: authz.BranchID(0)},
+	})
+	require.ErrorIs(t, err, authz.ErrUnavailable)
+
 	_, err = client.Decide(context.Background(), question(enforced(), nil))
 	require.Error(t, err)
 
@@ -375,19 +386,45 @@ func TestDecide_RefusesMoreThanAHundredChecks(t *testing.T) {
 	assert.Len(t, results, 100)
 }
 
+// A call whose answer decides is bounded by Timeout, not by ShadowTimeout.
+func TestAsk_IsBoundedByTimeout(t *testing.T) {
+	t.Parallel()
+
+	server := newConnection(t, func(w http.ResponseWriter, r *http.Request, body []byte, n int) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(300 * time.Millisecond):
+			answerAll(true, "allow")(w, r, body, n)
+		}
+	})
+	checks := []authz.Check{{Action: "queue:job:list"}}
+
+	cfg := testConfig(t, server.server.URL, &records{})
+	cfg.Timeout, cfg.ShadowTimeout = 10*time.Second, 50*time.Millisecond
+	_, err := newClient(t, cfg).Ask(context.Background(), subject(), checks)
+	require.NoError(t, err)
+
+	cfg.Timeout, cfg.ShadowTimeout = 50*time.Millisecond, 10*time.Second
+	_, err = newClient(t, cfg).Ask(context.Background(), subject(), checks)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
 func TestNewClient_RequiresConfig(t *testing.T) {
 	t.Parallel()
 
 	changes := map[string]func(*authz.Config){
-		"url":            func(c *authz.Config) { c.ConnectionURL = "" },
-		"url scheme":     func(c *authz.Config) { c.ConnectionURL = "connection.example.com" },
-		"other scheme":   func(c *authz.Config) { c.ConnectionURL = "ftp://connection.example.com" },
-		"url host":       func(c *authz.Config) { c.ConnectionURL = "https:///path" },
-		"unparsable url": func(c *authz.Config) { c.ConnectionURL = "http://[::1" },
-		"timeout":        func(c *authz.Config) { c.Timeout = 0 },
-		"shadow timeout": func(c *authz.Config) { c.ShadowTimeout = 0 },
-		"concurrency":    func(c *authz.Config) { c.ShadowConcurrency = 0 },
-		"recorder":       func(c *authz.Config) { c.Recorder = nil },
+		"url":                     func(c *authz.Config) { c.ConnectionURL = "" },
+		"url scheme":              func(c *authz.Config) { c.ConnectionURL = "connection.example.com" },
+		"other scheme":            func(c *authz.Config) { c.ConnectionURL = "ftp://connection.example.com" },
+		"url host":                func(c *authz.Config) { c.ConnectionURL = "https:///path" },
+		"unparsable url":          func(c *authz.Config) { c.ConnectionURL = "http://[::1" },
+		"negative timeout":        func(c *authz.Config) { c.Timeout = -time.Second },
+		"negative shadow timeout": func(c *authz.Config) { c.ShadowTimeout = -time.Second },
+		"negative concurrency":    func(c *authz.Config) { c.ShadowConcurrency = -1 },
+		"timeout":                 func(c *authz.Config) { c.Timeout = 0 },
+		"shadow timeout":          func(c *authz.Config) { c.ShadowTimeout = 0 },
+		"concurrency":             func(c *authz.Config) { c.ShadowConcurrency = 0 },
+		"recorder":                func(c *authz.Config) { c.Recorder = nil },
 	}
 	for name, change := range changes {
 		cfg := testConfig(t, "https://connection.example.com", &records{})
