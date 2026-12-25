@@ -74,6 +74,29 @@ func TestAsk_EncodesBranchAndComponent(t *testing.T) {
 	]}`, calls[0].Body)
 }
 
+func TestAsk_SendsTheAddressOfTheUser(t *testing.T) {
+	t.Parallel()
+
+	server := newConnection(t, answerAll(true, "allow"))
+	client := newClient(t, testConfig(t, server.server.URL, &records{}))
+
+	addresses := []string{"203.0.113.7", "2001:db8::1", "::1", "::ffff:203.0.113.7"}
+	for _, address := range addresses {
+		sent := subject()
+		sent.ClientIP = address
+		_, err := client.Ask(context.Background(), sent, []authz.Check{{Action: authz.ActionJobList}})
+		require.NoError(t, err, address)
+	}
+
+	calls := server.received()
+	require.Len(t, calls, len(addresses))
+	for i, address := range addresses {
+		assert.JSONEq(t,
+			`{"projectId":123,"clientIp":"`+address+`","checks":[{"action":"queue:job:list"}]}`, calls[i].Body,
+		)
+	}
+}
+
 func TestAsk_SendsNoAddressForAReceivedAssertion(t *testing.T) {
 	t.Parallel()
 
