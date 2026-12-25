@@ -117,3 +117,13 @@ func TestDecide_ACredentialBehindATabIsNotKept(t *testing.T) {
 	require.ErrorAs(t, err, &checkErr)
 	assert.Empty(t, checkErr.Code)
 }
+
+// The names are what Connection knows the actions and reasons by.
+func TestNames_AreThoseOfConnection(t *testing.T) {
+	t.Parallel()
+
+	assert.Equal(t, "stream:source:manage", authz.ActionStreamSourceManage)
+	assert.Equal(t, "metastore:object:manage", authz.ActionMetastoreObjectManage)
+	assert.Equal(t, "userRole", authz.DeniedByUserRole)
+	assert.Equal(t, "grants", authz.DeniedByGrants)
+}

@@ -7,42 +7,12 @@ import (
 	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola/management"
 )
 
-// Actions which a service can ask about. The comment of each group names the
-// fields an action takes besides its name.
+// Actions of the Go services. Check.Action is a string, so any other action of
+// Connection can be asked by its name. Which of the other fields of a Check an
+// action takes is fixed by the action.
 const (
-	// BranchID and ComponentID.
-	ActionJobRun                = "queue:job:run"
-	ActionJobCancel             = "queue:job:cancel"
-	ActionSyncActionRun         = "sync-actions:action:run"
-	ActionOAuthCredentialCreate = "oauth:credential:create"
-	ActionOAuthCredentialDelete = "oauth:credential:delete"
-
-	// BranchID.
-	ActionVaultVariableList              = "vault:variable:list"
-	ActionVaultVariableCreate            = "vault:variable:create"
-	ActionVaultVariableUpdate            = "vault:variable:update"
-	ActionVaultVariableDelete            = "vault:variable:delete"
-	ActionNotificationSubscriptionCreate = "notification:subscription:create"
-	ActionNotificationSubscriptionDelete = "notification:subscription:delete"
-	ActionEditorSessionManage            = "editor:session:manage"
-
-	// No other field.
-	ActionJobList                 = "queue:job:list"
-	ActionScheduleList            = "scheduler:schedule:list"
-	ActionScheduleCreate          = "scheduler:schedule:create"
-	ActionScheduleUpdate          = "scheduler:schedule:update"
-	ActionScheduleDelete          = "scheduler:schedule:delete"
-	ActionScheduleMigrate         = "scheduler:schedule:migrate"
-	ActionSandboxAppList          = "sandboxes:app:list"
-	ActionSandboxAppDetail        = "sandboxes:app:detail"
-	ActionSandboxAppCreate        = "sandboxes:app:create"
-	ActionSandboxAppUpdate        = "sandboxes:app:update"
-	ActionSandboxAppDelete        = "sandboxes:app:delete"
-	ActionSandboxAppDeploy        = "sandboxes:app:deploy"
-	ActionSandboxCredentialManage = "sandboxes:app:credential:manage"
-	ActionStreamSourceManage      = "stream:source:manage"
-	ActionMetastoreObjectManage   = "metastore:object:manage"
-	ActionBillingCreditTopUp      = "billing:credit:topUp"
+	ActionStreamSourceManage    = "stream:source:manage"
+	ActionMetastoreObjectManage = "metastore:object:manage"
 )
 
 // Credential holds the credential of a user. No textual form shows it, also not

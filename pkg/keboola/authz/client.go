@@ -32,9 +32,16 @@ const maxIdleConnsPerHost = 32
 const (
 	decisionAllow = "allow"
 	decisionDeny  = "deny"
-	// deniedByUserRole is the reason of a refusal by the roles of the person,
-	// also of a person who is not a member of the project.
-	deniedByUserRole = "userRole"
+)
+
+// Reasons of a refusal which a service may act on. Connection may give others,
+// also ones this package does not know: such a reason is only a refusal.
+const (
+	// DeniedByUserRole is a refusal by the roles of the person, also of a person
+	// who is not a member of the project.
+	DeniedByUserRole = "userRole"
+	// DeniedByGrants is a refusal by the grants of the person.
+	DeniedByGrants = "grants"
 )
 
 // remoteValue is what a code, an id or a reason of Connection may look like to
@@ -187,8 +194,9 @@ type Question struct {
 // Decision on one check of a Question.
 type Decision struct {
 	Allowed bool
-	// DeniedBy is the reason of a refusal by Connection, for logs. It may hold
-	// a value this package does not know.
+	// DeniedBy is the reason of a refusal by Connection: DeniedByUserRole,
+	// DeniedByGrants or another value, which is only a refusal. It is empty on
+	// an allow.
 	DeniedBy string
 	Source   Source
 }
@@ -240,17 +248,22 @@ func (c *Client) Decide(ctx context.Context, q Question) ([]Decision, error) {
 	return decisions, nil
 }
 
-// Result is the answer to one check.
+// Result is the answer to one check. DeniedBy is as in Decision.
 type Result struct {
 	Action   string
 	Allowed  bool
 	DeniedBy string
 }
 
-// Ask asks Connection about checks of a project whose stage is enforced, one
-// Result per check in their order. Every check is answered or an error is
-// returned. Decide is the way to ask where the stage is not known. A Client
-// which is switched off answers nothing.
+// Ask asks Connection for a decision, one Result per check in their order. Every
+// check is answered or an error is returned. It takes at most 100 checks, and a
+// Client which is switched off answers nothing.
+//
+// Decide is the usual way, as it reads the stage of the project. A service which
+// does not know the stage of a project may ask too: an error which matches
+// ErrNotEnforced then says that Connection does not hold the project for
+// enforced, so the rule of the service is what applies. Every other error is no
+// answer, never a reason to use the rule.
 func (c *Client) Ask(ctx context.Context, subject Subject, checks []Check) ([]Result, error) {
 	if c.disabled {
 		return nil, unavailable("the check is switched off")
@@ -379,8 +392,8 @@ func (c *Client) call(
 			results[i].DeniedBy = keep(result.DeniedBy, credential)
 			// The one reason which decides is compared as sent: a very short
 			// credential can be a part of it, and keep would drop it then.
-			if result.DeniedBy == deniedByUserRole {
-				results[i].DeniedBy = deniedByUserRole
+			if result.DeniedBy == DeniedByUserRole {
+				results[i].DeniedBy = DeniedByUserRole
 			}
 		}
 	}

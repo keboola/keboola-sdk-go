@@ -28,12 +28,12 @@ func TestDisabled_TheRuleDecidesAndIsRecorded(t *testing.T) {
 	}
 
 	list := question(enforced(), ruleSays(false))
-	list.Checks = []authz.Check{{Action: authz.ActionJobList}, {Action: authz.ActionScheduleList}}
+	list.Checks = []authz.Check{{Action: "queue:job:list"}, {Action: "scheduler:schedule:list"}}
 	decisions, err := client.Decide(context.Background(), list)
 	require.NoError(t, err)
 	assert.Equal(t, []authz.Decision{{Source: authz.SourceRule}, {Source: authz.SourceRule}}, decisions)
 
-	_, err = client.Ask(context.Background(), subject(), []authz.Check{{Action: authz.ActionJobList}})
+	_, err = client.Ask(context.Background(), subject(), []authz.Check{{Action: "queue:job:list"}})
 	require.ErrorIs(t, err, authz.ErrUnavailable)
 	closeClient(t, client)
 
@@ -43,7 +43,7 @@ func TestDisabled_TheRuleDecidesAndIsRecorded(t *testing.T) {
 		actions = append(actions, comparison.Action)
 	}
 	assert.Equal(t, []string{
-		authz.ActionStreamSourceManage, authz.ActionStreamSourceManage, authz.ActionJobList, authz.ActionScheduleList,
+		authz.ActionStreamSourceManage, authz.ActionStreamSourceManage, "queue:job:list", "scheduler:schedule:list",
 	}, actions, "a Legacy project is not recorded")
 }
 
@@ -61,7 +61,7 @@ func TestDisabled_ACloseWhichGivesUpEndsTheRecords(t *testing.T) {
 	require.NoError(t, err)
 
 	list := question(enforced(), ruleSays(true))
-	list.Checks = []authz.Check{{Action: authz.ActionJobList}, {Action: authz.ActionScheduleList}}
+	list.Checks = []authz.Check{{Action: "queue:job:list"}, {Action: "scheduler:schedule:list"}}
 	decided := make(chan error, 1)
 	go func() {
 		_, err := client.Decide(context.Background(), list)

@@ -179,7 +179,7 @@ func (c *Client) found(ctx context.Context, subject Subject, checks []Check, com
 // stage to a person who is not a member of the project, so it says nothing about
 // the stage.
 func deniesByRole(result Result) bool {
-	return !result.Allowed && result.DeniedBy == deniedByUserRole
+	return !result.Allowed && result.DeniedBy == DeniedByUserRole
 }
 
 // askForComparison turns a panic of the call, for example in the transport of
@@ -208,7 +208,8 @@ func logPanic(where string) {
 
 // Close stops new comparisons and waits for the running ones, up to the end of
 // the context. Those still running then are cancelled and record nothing more.
-// The idle connections of a transport the Client made itself are closed.
+// The idle connections of a transport the Client made itself are closed. Calls
+// whose answer decides still work after Close, and it does not wait for them.
 func (c *Client) Close(ctx context.Context) error {
 	if c.ownTransport != nil {
 		defer c.ownTransport.CloseIdleConnections()

@@ -82,7 +82,7 @@ func TestShadow_ARecordHoldsTheWholeCheck(t *testing.T) {
 
 	q := question([]string{authz.FeatureShadow}, ruleSays(true))
 	q.Checks = []authz.Check{
-		{Action: authz.ActionJobRun, BranchID: authz.BranchID(456), ComponentID: "keboola.ex-db-mysql"},
+		{Action: "queue:job:run", BranchID: authz.BranchID(456), ComponentID: "keboola.ex-db-mysql"},
 	}
 	_, err := client.Decide(context.Background(), q)
 	require.NoError(t, err)
@@ -91,7 +91,7 @@ func TestShadow_ARecordHoldsTheWholeCheck(t *testing.T) {
 	assert.Equal(t, []authz.Comparison{{
 		Outcome:           authz.OutcomeDifference,
 		ProjectID:         123,
-		Action:            authz.ActionJobRun,
+		Action:            "queue:job:run",
 		Branch:            authz.BranchID(456),
 		ComponentID:       "keboola.ex-db-mysql",
 		RuleAllowed:       true,
@@ -203,7 +203,7 @@ func TestShadow_EveryCheckWithoutAnAnswerIsRecorded(t *testing.T) {
 	client := newClient(t, testConfig(t, server.server.URL, recorder))
 
 	q := question([]string{authz.FeatureShadow}, ruleSays(true))
-	q.Checks = []authz.Check{{Action: authz.ActionJobList}, {Action: authz.ActionScheduleList}}
+	q.Checks = []authz.Check{{Action: "queue:job:list"}, {Action: "scheduler:schedule:list"}}
 	_, err := client.Decide(context.Background(), q)
 	require.NoError(t, err)
 	closeClient(t, client)
@@ -213,7 +213,7 @@ func TestShadow_EveryCheckWithoutAnAnswerIsRecorded(t *testing.T) {
 		assert.Equal(t, authz.OutcomeNoAnswer, comparison.Outcome)
 		actions = append(actions, comparison.Action)
 	}
-	assert.Equal(t, []string{authz.ActionJobList, authz.ActionScheduleList}, actions)
+	assert.Equal(t, []string{"queue:job:list", "scheduler:schedule:list"}, actions)
 }
 
 // Not parallel: it takes the output of the standard logger.
@@ -380,7 +380,7 @@ func TestShadow_CloseDuringASkippedRecord(t *testing.T) {
 
 	// The only place is taken, both checks of this request are skipped.
 	list := question([]string{authz.FeatureShadow}, ruleSays(true))
-	list.Checks = []authz.Check{{Action: authz.ActionJobList}, {Action: authz.ActionScheduleList}}
+	list.Checks = []authz.Check{{Action: "queue:job:list"}, {Action: "scheduler:schedule:list"}}
 	decided := make(chan error, 1)
 	go func() {
 		_, err := client.Decide(context.Background(), list)

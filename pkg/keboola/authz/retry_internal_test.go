@@ -36,7 +36,7 @@ func TestCall_AFailureOfTheIdentityIsNotRetried(t *testing.T) {
 
 		request, err := newRequest(
 			Subject{ProjectID: 1, Credential: NewCredential("c"), ClientIP: "203.0.113.7"},
-			[]Check{{Action: ActionJobList}},
+			[]Check{{Action: "queue:job:list"}},
 		)
 		require.NoError(t, err)
 		_, err = client.call(context.Background(), NewCredential("c"), request, client.timeout)

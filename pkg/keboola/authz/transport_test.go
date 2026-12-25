@@ -58,7 +58,7 @@ func TestNewClient_UsesADefaultTransportOfTheService(t *testing.T) {
 	defer func() { http.DefaultTransport = original }()
 
 	client := newClient(t, testConfig(t, server.server.URL, &records{}))
-	_, err := client.Ask(context.Background(), subject(), []authz.Check{{Action: authz.ActionJobList}})
+	_, err := client.Ask(context.Background(), subject(), []authz.Check{{Action: "queue:job:list"}})
 	require.NoError(t, err)
 	assert.Equal(t, int32(1), used.Load())
 }
@@ -77,7 +77,7 @@ func TestAsk_TheContextOfACallEndsWithIt(t *testing.T) {
 	})}
 	client := newClient(t, cfg)
 
-	_, err := client.Ask(context.Background(), subject(), []authz.Check{{Action: authz.ActionJobList}})
+	_, err := client.Ask(context.Background(), subject(), []authz.Check{{Action: "queue:job:list"}})
 	require.NoError(t, err)
 	require.ErrorIs(t, sent.Err(), context.Canceled)
 }
@@ -142,7 +142,7 @@ func TestAsk_NamesTheClientAsTheOtherCallsDo(t *testing.T) {
 	})
 	client := newClient(t, testConfig(t, server.server.URL, &records{}))
 
-	_, err := client.Ask(context.Background(), subject(), []authz.Check{{Action: authz.ActionJobList}})
+	_, err := client.Ask(context.Background(), subject(), []authz.Check{{Action: "queue:job:list"}})
 	require.NoError(t, err)
 	assert.Equal(t, management.NewConfiguration().UserAgent, header.Get("User-Agent"))
 	assert.Equal(t, "application/json", header.Get("Content-Type"))
@@ -181,7 +181,7 @@ func TestClose_ClosesTheIdleConnectionsOfItsOwnTransport(t *testing.T) {
 			cfg := testConfig(t, server.URL, &records{})
 			cfg.HTTPClient = tc.httpClient
 			client := newClient(t, cfg)
-			_, err := client.Ask(context.Background(), subject(), []authz.Check{{Action: authz.ActionJobList}})
+			_, err := client.Ask(context.Background(), subject(), []authz.Check{{Action: "queue:job:list"}})
 			require.NoError(t, err)
 			closeClient(t, client)
 
@@ -244,7 +244,7 @@ func TestNewClient_KeepsIdleConnectionsOfTheDefaultTransport(t *testing.T) {
 				var burst sync.WaitGroup
 				for range atOnce {
 					burst.Go(func() {
-						_, err := client.Ask(context.Background(), subject(), []authz.Check{{Action: authz.ActionJobList}})
+						_, err := client.Ask(context.Background(), subject(), []authz.Check{{Action: "queue:job:list"}})
 						assert.NoError(t, err)
 					})
 				}

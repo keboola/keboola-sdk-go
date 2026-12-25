@@ -62,8 +62,8 @@ func TestAsk_EncodesBranchAndComponent(t *testing.T) {
 	client := newClient(t, testConfig(t, server.server.URL, &records{}))
 
 	_, err := client.Ask(context.Background(), subject(), []authz.Check{
-		{Action: authz.ActionVaultVariableUpdate, BranchID: authz.BranchID(456)},
-		{Action: authz.ActionJobRun, BranchID: authz.DefaultBranch(), ComponentID: "keboola.ex-db-mysql"},
+		{Action: "vault:variable:update", BranchID: authz.BranchID(456)},
+		{Action: "queue:job:run", BranchID: authz.DefaultBranch(), ComponentID: "keboola.ex-db-mysql"},
 	})
 	require.NoError(t, err)
 
@@ -85,7 +85,7 @@ func TestAsk_SendsTheAddressOfTheUser(t *testing.T) {
 	for _, address := range addresses {
 		sent := subject()
 		sent.ClientIP = address
-		_, err := client.Ask(context.Background(), sent, []authz.Check{{Action: authz.ActionJobList}})
+		_, err := client.Ask(context.Background(), sent, []authz.Check{{Action: "queue:job:list"}})
 		require.NoError(t, err, address)
 	}
 
@@ -107,7 +107,7 @@ func TestAsk_SendsNoAddressForAReceivedAssertion(t *testing.T) {
 	for _, address := range []string{"", "10.0.0.1", "not an address"} {
 		sent := subject()
 		sent.ClientIP, sent.ReceivedAssertion = address, true
-		_, err := client.Ask(context.Background(), sent, []authz.Check{{Action: authz.ActionJobList}})
+		_, err := client.Ask(context.Background(), sent, []authz.Check{{Action: "queue:job:list"}})
 		require.NoError(t, err, address)
 	}
 
@@ -307,11 +307,11 @@ func TestAsk_AResultHoldsItsActionAndOnlyARefusalAReason(t *testing.T) {
 	client := newClient(t, testConfig(t, server.server.URL, &records{}))
 
 	results, err := client.Ask(context.Background(), subject(),
-		[]authz.Check{{Action: authz.ActionJobList}, {Action: authz.ActionScheduleList}})
+		[]authz.Check{{Action: "queue:job:list"}, {Action: "scheduler:schedule:list"}})
 	require.NoError(t, err)
 	assert.Equal(t, []authz.Result{
-		{Action: authz.ActionJobList, Allowed: true},
-		{Action: authz.ActionScheduleList, DeniedBy: "grants"},
+		{Action: "queue:job:list", Allowed: true},
+		{Action: "scheduler:schedule:list", DeniedBy: "grants"},
 	}, results)
 }
 
@@ -349,7 +349,7 @@ func TestDecide_RefusesMoreThanAHundredChecks(t *testing.T) {
 
 	checks := make([]authz.Check, 101)
 	for i := range checks {
-		checks[i] = authz.Check{Action: authz.ActionJobList}
+		checks[i] = authz.Check{Action: "queue:job:list"}
 	}
 
 	for _, c := range []*authz.Client{client, disabled} {
@@ -430,7 +430,7 @@ func TestDecide_TakesAList(t *testing.T) {
 	q := question(enforced(), ruleMustNotRun(t))
 	q.Checks = make([]authz.Check, 100)
 	for i := range q.Checks {
-		q.Checks[i] = authz.Check{Action: authz.ActionVaultVariableList, BranchID: authz.BranchID(i + 1)}
+		q.Checks[i] = authz.Check{Action: "vault:variable:list", BranchID: authz.BranchID(i + 1)}
 	}
 
 	decisions, err := client.Decide(context.Background(), q)
@@ -451,7 +451,7 @@ func TestDecide_AnErrorRefusesEveryCheck(t *testing.T) {
 	client := newClient(t, testConfig(t, server.server.URL, &records{}))
 
 	q := question(enforced(), ruleMustNotRun(t))
-	q.Checks = []authz.Check{{Action: authz.ActionJobList}, {Action: authz.ActionScheduleList}}
+	q.Checks = []authz.Check{{Action: "queue:job:list"}, {Action: "scheduler:schedule:list"}}
 	decisions, err := client.Decide(context.Background(), q)
 	require.ErrorIs(t, err, authz.ErrUnavailable)
 	assert.Equal(t, []authz.Decision{{Source: authz.SourceConnection}, {Source: authz.SourceConnection}}, decisions)
@@ -499,7 +499,7 @@ func TestAsk_SendsStoredBranch(t *testing.T) {
 	client := newClient(t, testConfig(t, server.server.URL, &records{}))
 
 	_, err := client.Ask(context.Background(), subject(), []authz.Check{
-		{Action: authz.ActionVaultVariableList, BranchID: authz.BranchID(5), StoredBranch: true},
+		{Action: "vault:variable:list", BranchID: authz.BranchID(5), StoredBranch: true},
 	})
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"projectId":123,"clientIp":"203.0.113.7","checks":[
@@ -541,7 +541,7 @@ func TestAsk_ABranchIDWhichIsNoneIsRefused(t *testing.T) {
 	for _, id := range []int{0, -1} {
 		for _, stored := range []bool{false, true} {
 			_, err := client.Ask(context.Background(), subject(), []authz.Check{
-				{Action: authz.ActionVaultVariableList, BranchID: authz.BranchID(id), StoredBranch: stored},
+				{Action: "vault:variable:list", BranchID: authz.BranchID(id), StoredBranch: stored},
 			})
 			require.ErrorIs(t, err, authz.ErrUnavailable, id)
 		}

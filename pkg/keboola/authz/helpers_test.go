@@ -202,7 +202,7 @@ func mixedList(features []string) authz.Question {
 	q := question(features, func(check authz.Check) bool { return check.ComponentID != "refused" })
 	q.Checks = make([]authz.Check, 100)
 	for i := range q.Checks {
-		q.Checks[i] = authz.Check{Action: authz.ActionJobRun, BranchID: authz.BranchID(i + 1), ComponentID: "allowed"}
+		q.Checks[i] = authz.Check{Action: "queue:job:run", BranchID: authz.BranchID(i + 1), ComponentID: "allowed"}
 		if i%3 == 0 {
 			q.Checks[i].ComponentID = "refused"
 		}

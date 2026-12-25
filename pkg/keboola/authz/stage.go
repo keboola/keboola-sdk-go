@@ -41,7 +41,9 @@ const (
 // StageOf reads the stage from the features of the project, as the detail of a
 // Storage token lists them. A feature which enforces wins over Shadow.
 //
-// A project without any of the known features is Legacy.
+// A project without any of the known features is Legacy, also one with another
+// feature of the same prefix: not every such feature names a stage. So a new
+// stage of Connection has to be known to this package before a project gets it.
 func StageOf(projectFeatures []string) Stage {
 	stage := StageLegacy
 	for _, feature := range projectFeatures {
