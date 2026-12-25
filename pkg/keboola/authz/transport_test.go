@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola/authz"
+	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola/management"
 )
 
 func TestDecide_FollowsNoRedirect(t *testing.T) {
@@ -131,6 +132,23 @@ func TestShadow_TheCallCarriesTheValuesOfTheRequest(t *testing.T) {
 
 // Close closes the connections of a transport the Client made, never those of a
 // transport the service gave.
+func TestAsk_NamesTheClientAsTheOtherCallsDo(t *testing.T) {
+	t.Parallel()
+
+	var header http.Header
+	server := newConnection(t, func(w http.ResponseWriter, r *http.Request, body []byte, n int) {
+		header = r.Header.Clone()
+		answerAll(true, "allow")(w, r, body, n)
+	})
+	client := newClient(t, testConfig(t, server.server.URL, &records{}))
+
+	_, err := client.Ask(context.Background(), subject(), []authz.Check{{Action: authz.ActionJobList}})
+	require.NoError(t, err)
+	assert.Equal(t, management.NewConfiguration().UserAgent, header.Get("User-Agent"))
+	assert.Equal(t, "application/json", header.Get("Content-Type"))
+	assert.Equal(t, "application/json", header.Get("Accept"))
+}
+
 func TestClose_ClosesTheIdleConnectionsOfItsOwnTransport(t *testing.T) {
 	t.Parallel()
 

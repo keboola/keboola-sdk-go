@@ -7,22 +7,6 @@ import (
 	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola/management"
 )
 
-// Check asks about one action.
-type Check = management.AuthzCheck
-
-// Branch names the branch of a check.
-type Branch = management.AuthzBranch
-
-// DefaultBranch is the default branch of the project.
-func DefaultBranch() Branch {
-	return management.AuthzDefaultBranch()
-}
-
-// BranchID is the branch with the given id.
-func BranchID(id int) Branch {
-	return management.AuthzBranchID(id)
-}
-
 // Actions which a service can ask about. The comment of each group names the
 // fields an action takes besides its name.
 const (

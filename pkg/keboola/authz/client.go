@@ -67,7 +67,9 @@ type Config struct {
 
 // Client asks Connection. Build one per service and Close it on shutdown.
 type Client struct {
-	api           *management.AuthzAPIService
+	address       string
+	httpClient    *http.Client
+	identity      management.Auth
 	timeout       time.Duration
 	shadowTimeout time.Duration
 	recorder      Recorder
@@ -141,24 +143,15 @@ func NewClient(cfg Config) (*Client, error) {
 		return http.ErrUseLastResponse
 	}
 
-	apiConfig := management.NewConfiguration()
-	apiConfig.HTTPClient = httpClient
-	apiConfig.Servers = management.ServerConfigurations{{URL: strings.TrimRight(cfg.ConnectionURL, "/")}}
-
-	apiClient, err := management.NewAPIClientWithAuth(
-		apiConfig, serviceIdentity{management.NewKeboolaServiceAccountAuth(cfg.ServiceAccountTokenPath)},
-	)
-	if err != nil {
-		return nil, err
-	}
-
 	shadowStop, stopShadow := context.WithCancel(context.Background())
 
 	return &Client{
 		ownTransport:  ownTransport,
 		shadowStop:    shadowStop,
 		stopShadow:    stopShadow,
-		api:           apiClient.AuthzAPI(),
+		address:       strings.TrimRight(cfg.ConnectionURL, "/") + checkPath,
+		httpClient:    httpClient,
+		identity:      management.NewKeboolaServiceAccountAuth(cfg.ServiceAccountTokenPath),
 		timeout:       cfg.Timeout,
 		shadowTimeout: cfg.ShadowTimeout,
 		recorder:      cfg.Recorder,
@@ -276,7 +269,7 @@ func (c *Client) ask(
 	for chunk := range slices.Chunk(checks, maxChecksPerCall) {
 		request.Checks = chunk
 		answer, err := c.call(ctx, subject.Credential, request, timeout)
-		if deciding && isRetryable(ctx, err) {
+		if deciding && ctx.Err() == nil && isRetryable(err) {
 			answer, err = c.call(ctx, subject.Credential, request, timeout)
 		}
 		if err != nil {
@@ -300,8 +293,8 @@ func (c *Client) ask(
 }
 
 // newRequest validates what can be validated without Connection.
-func newRequest(subject Subject, checks []Check) (management.AuthzCheckRequest, error) {
-	request := management.AuthzCheckRequest{ProjectID: subject.ProjectID, ClientIP: subject.ClientIP, Checks: checks}
+func newRequest(subject Subject, checks []Check) (checkRequest, error) {
+	request := checkRequest{ProjectID: subject.ProjectID, ClientIP: subject.ClientIP, Checks: checks}
 	if subject.ReceivedAssertion {
 		// The service sees the address of the service which called it, not the
 		// one of the user. Connection holds the address of the assertion.
@@ -342,38 +335,34 @@ type answer struct {
 
 // call makes one attempt and checks that the answer fits the question.
 func (c *Client) call(
-	ctx context.Context, credential Credential, request management.AuthzCheckRequest, timeout time.Duration,
+	ctx context.Context, credential Credential, request checkRequest, timeout time.Duration,
 ) (answer, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	response, httpResponse, err := c.api.Check(ctx).
-		SubjectToken(credential.reveal()).AuthzCheckRequest(request).Execute()
-	if httpResponse != nil && httpResponse.Body != nil {
-		defer func() { _ = httpResponse.Body.Close() }()
-	}
-
-	status := 0
-	if httpResponse != nil {
-		status = httpResponse.StatusCode
-	}
-
+	status, body, err := c.post(ctx, credential, request)
 	switch {
+	case errors.As(err, new(*Error)):
+		return answer{}, err
 	case status == 0:
-		return answer{}, &Error{kind: ErrUnavailable, reason: "no answer", cause: err}
+		return answer{}, &Error{kind: ErrUnavailable, reason: "no answer", cause: err, transport: true}
 	case status != http.StatusOK:
-		return answer{}, statusError(status, err, credential)
+		return answer{}, statusError(status, body, credential)
 	case err != nil:
 		out := &Error{kind: ErrUnavailable, reason: "the answer cannot be read", Status: status}
-		// The message of a decoding error can quote the body, only a failure of
-		// the transport is kept as the cause.
-		var decodeErr *management.GenericOpenAPIError
-		if !errors.As(err, &decodeErr) {
-			out.cause = err
+		if !errors.Is(err, errTooLarge) {
+			out.cause, out.transport = err, true
 		}
 
 		return answer{}, out
-	case response == nil || response.Enforced == nil || len(response.Results) != len(request.Checks):
+	}
+
+	// The message of a decoding error can quote the body, so it is not kept.
+	var response checkResponse
+	if json.Unmarshal(body, &response) != nil {
+		return answer{}, &Error{kind: ErrUnavailable, reason: "the answer cannot be read", Status: status}
+	}
+	if response.Enforced == nil || len(response.Results) != len(request.Checks) {
 		return answer{}, &Error{kind: ErrUnavailable, reason: "the answer does not fit the question", Status: status}
 	}
 
@@ -426,22 +415,19 @@ func repeats(value, secret string) bool {
 }
 
 // statusError maps an answer which is not HTTP 200 by its status and code.
-func statusError(status int, err error, credential Credential) *Error {
+func statusError(status int, answer []byte, credential Credential) *Error {
 	out := &Error{kind: ErrUnavailable, Status: status}
 
-	var apiErr *management.GenericOpenAPIError
-	if errors.As(err, &apiErr) {
-		var body struct {
-			Code        string `json:"code"`
-			ExceptionID string `json:"exceptionId"`
-		}
-		if json.Unmarshal(apiErr.Body(), &body) == nil {
-			out.Code, out.ExceptionID = keep(body.Code, credential), keep(body.ExceptionID, credential)
-			// The codes which decide are compared as sent: a very short
-			// credential can be a part of one, and keep would drop it then.
-			if body.Code == codeSubjectInvalid || body.Code == codeProjectNotEnforced {
-				out.Code = body.Code
-			}
+	var body struct {
+		Code        string `json:"code"`
+		ExceptionID string `json:"exceptionId"`
+	}
+	if json.Unmarshal(answer, &body) == nil {
+		out.Code, out.ExceptionID = keep(body.Code, credential), keep(body.ExceptionID, credential)
+		// The codes which decide are compared as sent: a very short
+		// credential can be a part of one, and keep would drop it then.
+		if body.Code == codeSubjectInvalid || body.Code == codeProjectNotEnforced {
+			out.Code = body.Code
 		}
 	}
 
@@ -455,50 +441,18 @@ func statusError(status int, err error, credential Credential) *Error {
 }
 
 // isRetryable reports a timeout, a failure of the transport or HTTP 502, 503 or
-// 504. The call changes nothing, so it is safe to repeat.
-func isRetryable(ctx context.Context, err error) bool {
+// 504. The call changes nothing, so it is safe to repeat. A failure of this
+// process, such as an identity which cannot be read, is none of these.
+func isRetryable(err error) bool {
 	var checkErr *Error
-	if ctx.Err() != nil || !errors.As(err, &checkErr) {
+	if !errors.As(err, &checkErr) {
 		return false
 	}
-
-	transportFailed := checkErr.cause != nil && (checkErr.Status == 0 || checkErr.Status == http.StatusOK) &&
-		!isLocal(checkErr.cause)
 
 	switch checkErr.Status {
 	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 		return true
 	default:
-		return transportFailed
+		return checkErr.transport
 	}
-}
-
-// identityError is a failure to sign in as the service, before anything is sent.
-type identityError struct{ error }
-
-func (e identityError) Unwrap() error {
-	return e.error
-}
-
-// serviceIdentity marks the failures of the identity of the service. The
-// identity retries what can pass by itself on its own.
-type serviceIdentity struct{ auth management.Auth }
-
-// AuthHeaders implements management.Auth.
-func (s serviceIdentity) AuthHeaders() (map[string]string, error) {
-	headers, err := s.auth.AuthHeaders()
-	if err != nil {
-		return nil, identityError{err}
-	}
-
-	return headers, nil
-}
-
-// isLocal reports a failure which happened in this process, so that the same call
-// would fail the same way again.
-func isLocal(err error) bool {
-	var identityErr identityError
-	var apiErr *management.GenericOpenAPIError
-
-	return errors.As(err, &identityErr) || errors.As(err, &apiErr)
 }

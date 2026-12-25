@@ -202,3 +202,14 @@ func TestRedactSensitiveData_SubjectTokenAndStorageToken(t *testing.T) {
 	assert.NotContains(t, redacted, "legacy-secret")
 	assert.NotContains(t, redacted, "kbc_pat_secret")
 }
+
+func TestBearerValue(t *testing.T) {
+	t.Parallel()
+
+	for value, want := range map[string]string{
+		"abc": "abc", " Bearer abc ": "abc", "bearer\tabc": "abc", "BEARER  abc": "abc",
+		"Bearer": "", "Bearer \t": "", "Bearerabc": "Bearerabc", "": "",
+	} {
+		assert.Equal(t, want, BearerValue(value), "%q", value)
+	}
+}

@@ -42,6 +42,8 @@ type Error struct {
 	reason      string
 	cause       error
 	notEnforced bool
+	// transport marks a failure on the way, which a second call may not meet.
+	transport bool
 }
 
 // Is matches ErrNotEnforced, which comes on top of the kind of the error.

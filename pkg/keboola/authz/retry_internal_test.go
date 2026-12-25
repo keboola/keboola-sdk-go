@@ -42,6 +42,6 @@ func TestCall_AFailureOfTheIdentityIsNotRetried(t *testing.T) {
 		_, err = client.call(context.Background(), NewCredential("c"), request, client.timeout)
 
 		require.ErrorIs(t, err, ErrUnavailable, name)
-		assert.False(t, isRetryable(context.Background(), err), name)
+		assert.False(t, isRetryable(err), name)
 	}
 }
