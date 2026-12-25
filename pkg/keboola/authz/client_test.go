@@ -282,70 +282,6 @@ func TestDecide_UnreadableServiceIdentity(t *testing.T) {
 	assert.Empty(t, server.received())
 }
 
-func TestAsk_SplitsLongLists(t *testing.T) {
-	t.Parallel()
-
-	for count, calls := range map[int]int{100: 1, 101: 2, 201: 3} {
-		server := newConnection(t, answerAll(true, "allow"))
-		client := newClient(t, testConfig(t, server.server.URL, &records{}))
-
-		checks := make([]authz.Check, count)
-		for i := range checks {
-			checks[i] = authz.Check{Action: authz.ActionVaultVariableList, BranchID: authz.BranchID(i + 1)}
-		}
-
-		results, err := client.Ask(context.Background(), subject(), checks)
-		require.NoError(t, err)
-		assert.Len(t, results, count)
-		assert.Len(t, server.received(), calls)
-	}
-}
-
-func TestAsk_OneFailedPartFailsTheWhole(t *testing.T) {
-	t.Parallel()
-
-	ok := answerAll(true, "allow")
-	server := newConnection(t, func(w http.ResponseWriter, r *http.Request, body []byte, n int) {
-		if n > 1 {
-			respond(w, http.StatusInternalServerError, `{}`)
-
-			return
-		}
-		ok(w, r, body, n)
-	})
-	client := newClient(t, testConfig(t, server.server.URL, &records{}))
-
-	checks := make([]authz.Check, 101)
-	for i := range checks {
-		checks[i] = authz.Check{Action: authz.ActionJobList}
-	}
-
-	results, err := client.Ask(context.Background(), subject(), checks)
-	require.ErrorIs(t, err, authz.ErrUnavailable)
-	assert.Nil(t, results)
-}
-
-func TestAsk_EveryPartOfADecidingListMustBeEnforced(t *testing.T) {
-	t.Parallel()
-
-	for _, part := range []int{1, 2, 3} {
-		server := newConnection(t, func(w http.ResponseWriter, r *http.Request, body []byte, n int) {
-			answerAll(n != part, "allow")(w, r, body, n)
-		})
-		client := newClient(t, testConfig(t, server.server.URL, &records{}))
-
-		checks := make([]authz.Check, 201)
-		for i := range checks {
-			checks[i] = authz.Check{Action: authz.ActionJobList}
-		}
-
-		results, err := client.Ask(context.Background(), subject(), checks)
-		require.ErrorIs(t, err, authz.ErrNotEnforced, "part %d", part)
-		assert.Nil(t, results, "part %d", part)
-		assert.Len(t, server.received(), part, "no part is asked after it")
-	}
-}
-
 func TestDecide_AnEmptyQuestionIsUnavailableAtEveryStage(t *testing.T) {
 	t.Parallel()
 
@@ -400,6 +336,45 @@ func TestDecide_ACallerWhoLeavesEndsTheRepeatedCall(t *testing.T) {
 	assert.Len(t, server.received(), 2)
 }
 
+// More than 100 checks are refused at every stage, so that a service sees it
+// before its projects are enforced.
+func TestDecide_RefusesMoreThanAHundredChecks(t *testing.T) {
+	t.Parallel()
+
+	server := newConnection(t, answerAll(true, "allow"))
+	recorder := &records{}
+	client := newClient(t, testConfig(t, server.server.URL, recorder))
+	disabled, err := authz.Disabled(recorder)
+	require.NoError(t, err)
+
+	checks := make([]authz.Check, 101)
+	for i := range checks {
+		checks[i] = authz.Check{Action: authz.ActionJobList}
+	}
+
+	for _, c := range []*authz.Client{client, disabled} {
+		for _, features := range [][]string{nil, {authz.FeatureShadow}, enforced()} {
+			q := question(features, ruleMustNotRun(t))
+			q.Checks = checks
+			decisions, err := c.Decide(context.Background(), q)
+			require.ErrorIs(t, err, authz.ErrUnavailable, "%v", features)
+			assert.Empty(t, decisions)
+		}
+	}
+	results, err := client.Ask(context.Background(), subject(), checks)
+	require.ErrorIs(t, err, authz.ErrUnavailable)
+	assert.Nil(t, results)
+	closeClient(t, client)
+
+	assert.Empty(t, server.received())
+	assert.Empty(t, recorder.all())
+
+	results, err = newClient(t, testConfig(t, server.server.URL, recorder)).
+		Ask(context.Background(), subject(), checks[:100])
+	require.NoError(t, err)
+	assert.Len(t, results, 100)
+}
+
 func TestNewClient_RequiresConfig(t *testing.T) {
 	t.Parallel()
 
@@ -427,9 +402,9 @@ func TestNewClient_RequiresConfig(t *testing.T) {
 func TestDecide_TakesAList(t *testing.T) {
 	t.Parallel()
 
-	// 210 checks of which the ones at these places are refused, so that a part
-	// out of order or an answer at the wrong item shows.
-	refused := map[int]bool{7: true, 8: true, 100: true, 101: true, 205: true}
+	// The checks at these places are refused, so that an answer at the wrong item
+	// shows.
+	refused := map[int]bool{0: true, 7: true, 8: true, 99: true}
 	server := newConnection(t, func(w http.ResponseWriter, _ *http.Request, body []byte, _ int) {
 		var request struct {
 			Checks []struct {
@@ -453,7 +428,7 @@ func TestDecide_TakesAList(t *testing.T) {
 	client := newClient(t, testConfig(t, server.server.URL, &records{}))
 
 	q := question(enforced(), ruleMustNotRun(t))
-	q.Checks = make([]authz.Check, 210)
+	q.Checks = make([]authz.Check, 100)
 	for i := range q.Checks {
 		q.Checks[i] = authz.Check{Action: authz.ActionVaultVariableList, BranchID: authz.BranchID(i + 1)}
 	}
@@ -464,7 +439,7 @@ func TestDecide_TakesAList(t *testing.T) {
 	for i, decision := range decisions {
 		assert.Equal(t, !refused[i], decision.Allowed, i)
 	}
-	assert.Len(t, server.received(), 3)
+	assert.Len(t, server.received(), 1)
 }
 
 func TestDecide_AnErrorRefusesEveryCheck(t *testing.T) {
@@ -549,7 +524,7 @@ func TestDecide_AMixedListByTheRule(t *testing.T) {
 	assertRuleDecisions(t, decisions)
 
 	recorded := byBranch(t, recorder.all())
-	require.Len(t, recorded, 210)
+	require.Len(t, recorded, 100)
 	for i, comparison := range recorded {
 		assert.Equal(t, authz.OutcomeSwitchedOff, comparison.Outcome, i)
 		assert.Equal(t, i%3 != 0, comparison.RuleAllowed, i)

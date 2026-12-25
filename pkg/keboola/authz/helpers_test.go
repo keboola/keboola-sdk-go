@@ -197,10 +197,10 @@ func decideOne(t *testing.T, client *authz.Client, ctx context.Context, q authz.
 
 func enforced() []string { return []string{authz.FeatureCompatible} }
 
-// mixedList is a list of 210 checks of which the rule refuses every third one.
+// mixedList is a list of 100 checks of which the rule refuses every third one.
 func mixedList(features []string) authz.Question {
 	q := question(features, func(check authz.Check) bool { return check.ComponentID != "refused" })
-	q.Checks = make([]authz.Check, 210)
+	q.Checks = make([]authz.Check, 100)
 	for i := range q.Checks {
 		q.Checks[i] = authz.Check{Action: authz.ActionJobRun, BranchID: authz.BranchID(i + 1), ComponentID: "allowed"}
 		if i%3 == 0 {
@@ -214,7 +214,7 @@ func mixedList(features []string) authz.Question {
 func assertRuleDecisions(t *testing.T, decisions []authz.Decision) {
 	t.Helper()
 
-	require.Len(t, decisions, 210)
+	require.Len(t, decisions, 100)
 	for i, decision := range decisions {
 		assert.Equal(t, authz.Decision{Allowed: i%3 != 0, Source: authz.SourceRule}, decision, i)
 	}
@@ -238,8 +238,8 @@ func byBranch(t *testing.T, comparisons []authz.Comparison) map[int]authz.Compar
 }
 
 // answerByBranch allows every check but the ones at the given places of mixedList.
-func answerByBranch(enforcedParts map[int]bool, refused map[int]bool) func(http.ResponseWriter, *http.Request, []byte, int) {
-	return func(w http.ResponseWriter, _ *http.Request, body []byte, n int) {
+func answerByBranch(refused map[int]bool) func(http.ResponseWriter, *http.Request, []byte, int) {
+	return func(w http.ResponseWriter, _ *http.Request, body []byte, _ int) {
 		var request struct {
 			Checks []struct {
 				Action   string `json:"action"`
@@ -256,7 +256,7 @@ func answerByBranch(enforcedParts map[int]bool, refused map[int]bool) func(http.
 			}
 			results[i] = map[string]string{"action": check.Action, "decision": decision}
 		}
-		out, _ := json.Marshal(map[string]any{"enforced": enforcedParts[n], "results": results})
+		out, _ := json.Marshal(map[string]any{"enforced": false, "results": results})
 		respond(w, http.StatusOK, string(out))
 	}
 }

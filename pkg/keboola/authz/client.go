@@ -8,7 +8,6 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -16,8 +15,11 @@ import (
 	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola/management"
 )
 
-// maxChecksPerCall is the number of checks every stack accepts in one call.
-const maxChecksPerCall = 100
+// maxChecks is the number of checks every stack accepts in one call. A Question
+// holds no more.
+const maxChecks = 100
+
+const tooManyChecks = "there are more than 100 checks"
 
 // credentialPart is the shortest part of a credential which a value of Connection
 // must not repeat. A shorter one would drop ordinary codes by chance.
@@ -55,7 +57,7 @@ type Config struct {
 	// tried twice on a timeout, a failure of the transport or HTTP 502, 503 or
 	// 504.
 	Timeout time.Duration
-	// ShadowTimeout bounds a whole comparison, all calls of a long list together.
+	// ShadowTimeout bounds a whole comparison.
 	// No call of a comparison is repeated.
 	ShadowTimeout time.Duration
 	// ShadowConcurrency is the number of comparisons which may run at once. A
@@ -175,7 +177,7 @@ type Question struct {
 	// ProjectFeatures are the features of the project of the request.
 	ProjectFeatures []string
 	Subject         Subject
-	// Checks are the actions of the request, at least one.
+	// Checks are the actions of the request, at least one and at most 100.
 	Checks []Check
 	// Rule is the rule of the service for one check. It is not called where
 	// Connection decides.
@@ -202,6 +204,11 @@ func (c *Client) Decide(ctx context.Context, q Question) ([]Decision, error) {
 	}
 	if len(q.Checks) == 0 {
 		return nil, unavailable("there is nothing to ask")
+	}
+	// Refused at every stage, so that a service sees it before its projects are
+	// enforced.
+	if len(q.Checks) > maxChecks {
+		return nil, unavailable(tooManyChecks)
 	}
 
 	stage := StageOf(q.ProjectFeatures)
@@ -254,8 +261,8 @@ func (c *Client) Ask(ctx context.Context, subject Subject, checks []Check) ([]Re
 	return results, err
 }
 
-// ask splits the checks into calls. A call whose answer decides is repeated
-// once and must be enforced; a comparison reports whether any part was.
+// ask makes the call. One whose answer decides is repeated once and must be
+// enforced; a comparison reports whether the answer was.
 func (c *Client) ask(
 	ctx context.Context, subject Subject, checks []Check, timeout time.Duration, deciding bool,
 ) ([]Result, bool, error) {
@@ -264,32 +271,24 @@ func (c *Client) ask(
 		return nil, false, err
 	}
 
-	enforced := false
-	results := make([]Result, 0, len(checks))
-	for chunk := range slices.Chunk(checks, maxChecksPerCall) {
-		request.Checks = chunk
-		answer, err := c.call(ctx, subject.Credential, request, timeout)
-		if deciding && ctx.Err() == nil && isRetryable(err) {
-			answer, err = c.call(ctx, subject.Credential, request, timeout)
-		}
-		if err != nil {
-			return nil, false, err
-		}
-
-		// An answer for comparison only says that Connection does not hold the
-		// project for enforced.
-		if deciding && !answer.enforced {
-			notEnforced := unavailable("the answer is not enforced")
-			notEnforced.notEnforced = true
-
-			return nil, false, notEnforced
-		}
-
-		enforced = enforced || answer.enforced
-		results = append(results, answer.results...)
+	answer, err := c.call(ctx, subject.Credential, request, timeout)
+	if deciding && ctx.Err() == nil && isRetryable(err) {
+		answer, err = c.call(ctx, subject.Credential, request, timeout)
+	}
+	if err != nil {
+		return nil, false, err
 	}
 
-	return results, enforced, nil
+	// An answer for comparison only says that Connection does not hold the
+	// project for enforced.
+	if deciding && !answer.enforced {
+		notEnforced := unavailable("the answer is not enforced")
+		notEnforced.notEnforced = true
+
+		return nil, false, notEnforced
+	}
+
+	return answer.results, answer.enforced, nil
 }
 
 // newRequest validates what can be validated without Connection.
@@ -310,6 +309,8 @@ func newRequest(subject Subject, checks []Check) (checkRequest, error) {
 	switch {
 	case len(checks) == 0:
 		return request, unavailable("there is nothing to ask")
+	case len(checks) > maxChecks:
+		return request, unavailable(tooManyChecks)
 	case subject.ProjectID <= 0:
 		return request, unavailable("the project is missing")
 	case subject.Credential.isEmpty():

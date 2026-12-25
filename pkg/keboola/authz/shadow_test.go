@@ -423,11 +423,11 @@ func TestShadow_AClosedClientComparesNothing(t *testing.T) {
 func TestShadow_AMixedList(t *testing.T) {
 	t.Parallel()
 
-	// Connection refuses three checks, one in each part, of which the rule
-	// allows two: the third the rule refuses too. Every other check it allows,
+	// Connection refuses three checks, of which the rule allows two: the third
+	// the rule refuses too. Every other check it allows,
 	// also those the rule refuses.
-	refused := map[int]bool{7: true, 101: true, 204: true}
-	server := newConnection(t, answerByBranch(nil, refused))
+	refused := map[int]bool{7: true, 31: true, 99: true}
+	server := newConnection(t, answerByBranch(refused))
 	recorder := &records{}
 	client := newClient(t, testConfig(t, server.server.URL, recorder))
 
@@ -440,7 +440,7 @@ func TestShadow_AMixedList(t *testing.T) {
 	assertRuleDecisions(t, decisions)
 
 	recorded := byBranch(t, recorder.all())
-	for i := range 210 {
+	for i := range 100 {
 		ruleAllowed, connectionAllowed := i%3 != 0, !refused[i]
 		comparison, found := recorded[i]
 		require.Equal(t, ruleAllowed != connectionAllowed, found, i)
@@ -452,29 +452,11 @@ func TestShadow_AMixedList(t *testing.T) {
 	}
 }
 
-func TestShadow_OneEnforcedPartMarksTheList(t *testing.T) {
-	t.Parallel()
-
-	server := newConnection(t, answerByBranch(map[int]bool{1: true}, nil))
-	recorder := &records{}
-	client := newClient(t, testConfig(t, server.server.URL, recorder))
-
-	_, err := client.Decide(context.Background(), mixedList([]string{authz.FeatureShadow}))
-	require.NoError(t, err)
-	closeClient(t, client)
-
-	recorded := byBranch(t, recorder.all())
-	require.Len(t, recorded, 210)
-	for i, comparison := range recorded {
-		assert.Equal(t, authz.OutcomeEnforcedInShadow, comparison.Outcome, i)
-	}
-}
-
 func TestShadow_EveryCheckOfASkippedListIsRecorded(t *testing.T) {
 	t.Parallel()
 
 	release := make(chan struct{})
-	ok := answerByBranch(nil, nil)
+	ok := answerByBranch(nil)
 	server := newConnection(t, func(w http.ResponseWriter, r *http.Request, body []byte, n int) {
 		<-release
 		ok(w, r, body, n)
@@ -491,7 +473,7 @@ func TestShadow_EveryCheckOfASkippedListIsRecorded(t *testing.T) {
 	require.NoError(t, err)
 
 	recorded := byBranch(t, recorder.all())
-	require.Len(t, recorded, 210)
+	require.Len(t, recorded, 100)
 	for i, comparison := range recorded {
 		assert.Equal(t, authz.OutcomeSkipped, comparison.Outcome, i)
 		assert.Equal(t, i%3 != 0, comparison.RuleAllowed, i)
@@ -539,44 +521,6 @@ func TestShadow_APanicOfTheRecorderIsLogged(t *testing.T) {
 
 	assert.Contains(t, out.String(), "authz: the recorder panicked with string")
 	assert.NotContains(t, out.String(), userCredential)
-}
-
-// deadlineTransport keeps the deadline of each request it sends.
-type deadlineTransport struct {
-	mu        sync.Mutex
-	deadlines []time.Time
-}
-
-func (d *deadlineTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	deadline, _ := req.Context().Deadline()
-	d.mu.Lock()
-	d.deadlines = append(d.deadlines, deadline)
-	d.mu.Unlock()
-
-	return http.DefaultTransport.RoundTrip(req)
-}
-
-func TestShadow_OneDeadlineForAWholeList(t *testing.T) {
-	t.Parallel()
-
-	server := newConnection(t, answerByBranch(nil, nil))
-	transport := &deadlineTransport{}
-	cfg := testConfig(t, server.server.URL, &records{})
-	cfg.HTTPClient = &http.Client{Transport: transport}
-	cfg.ShadowTimeout = time.Minute
-	client := newClient(t, cfg)
-
-	_, err := client.Decide(context.Background(), mixedList([]string{authz.FeatureShadow}))
-	require.NoError(t, err)
-	closeClient(t, client)
-
-	// A deadline of its own for each part would differ from part to part.
-	transport.mu.Lock()
-	defer transport.mu.Unlock()
-	require.Len(t, transport.deadlines, 3)
-	assert.False(t, transport.deadlines[0].IsZero())
-	assert.Equal(t, transport.deadlines[0], transport.deadlines[1])
-	assert.Equal(t, transport.deadlines[0], transport.deadlines[2])
 }
 
 func TestShadow_ACloseWhichGivesUpEndsTheComparisons(t *testing.T) {
