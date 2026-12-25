@@ -23,6 +23,10 @@ const maxChecksPerCall = 100
 // must not repeat. A shorter one would drop ordinary codes by chance.
 const credentialPart = 8
 
+// maxIdleConnsPerHost is what a Client keeps open to Connection on the default
+// transport, which keeps two and would open the others again and again.
+const maxIdleConnsPerHost = 32
+
 const (
 	decisionAllow = "allow"
 	decisionDeny  = "deny"
@@ -44,7 +48,8 @@ type Config struct {
 	// of the service. Empty means management.DefaultServiceAccountTokenPath.
 	ServiceAccountTokenPath string
 	// HTTPClient is optional. It is copied, and the copy follows no redirect,
-	// keeps no cookies and has no timeout of its own.
+	// keeps no cookies and has no timeout of its own. Without a Transport the
+	// copy gets the default one with more idle connections per host.
 	HTTPClient *http.Client
 	// Timeout bounds one attempt of a call whose answer decides. Such a call is
 	// tried twice on a timeout, a failure of the transport or HTTP 502, 503 or
@@ -117,6 +122,13 @@ func NewClient(cfg Config) (*Client, error) {
 	if cfg.HTTPClient != nil {
 		clientCopy := *cfg.HTTPClient
 		httpClient = &clientCopy
+	}
+	// A service may have put a RoundTripper of its own in the place of the
+	// default transport, that one stays as it is.
+	if transport, ok := http.DefaultTransport.(*http.Transport); ok && httpClient.Transport == nil {
+		transport = transport.Clone()
+		transport.MaxIdleConnsPerHost = maxIdleConnsPerHost
+		httpClient.Transport = transport
 	}
 	httpClient.Jar = nil
 	// Each call has its own deadline, the one of a given client must not cut it short.

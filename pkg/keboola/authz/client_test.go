@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -518,6 +519,69 @@ func TestDecide_FollowsNoRedirect(t *testing.T) {
 	assert.Empty(t, target.received())
 	assert.Nil(t, cfg.HTTPClient.CheckRedirect, "the client of the caller stays untouched")
 	assert.Nil(t, cfg.HTTPClient.Transport, "the client of the caller stays untouched")
+}
+
+// A second burst of calls runs on the connections of the first one. The default
+// transport would keep two of them.
+func TestNewClient_KeepsIdleConnectionsOfTheDefaultTransport(t *testing.T) {
+	t.Parallel()
+
+	const atOnce = 8
+
+	for name, httpClient := range map[string]*http.Client{"no client": nil, "no transport": {}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			// Every call of a burst waits for the others, so each needs a
+			// connection of its own.
+			var lock sync.Mutex
+			waiting, all := 0, make(chan struct{})
+			arrive := func() <-chan struct{} {
+				lock.Lock()
+				defer lock.Unlock()
+
+				burst := all
+				if waiting++; waiting == atOnce {
+					waiting, all = 0, make(chan struct{})
+					close(burst)
+				}
+
+				return burst
+			}
+
+			var opened atomic.Int32
+			ok := answerAll(true, "allow")
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				<-arrive()
+				ok(w, r, body, 0)
+			}))
+			server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+				if state == http.StateNew {
+					opened.Add(1)
+				}
+			}
+			server.Start()
+			t.Cleanup(server.Close)
+
+			cfg := testConfig(t, server.URL, &records{})
+			cfg.HTTPClient = httpClient
+			client := newClient(t, cfg)
+
+			for range 2 {
+				var burst sync.WaitGroup
+				for range atOnce {
+					burst.Go(func() {
+						_, err := client.Ask(context.Background(), subject(), []authz.Check{{Action: authz.ActionJobList}})
+						assert.NoError(t, err)
+					})
+				}
+				burst.Wait()
+			}
+
+			assert.Equal(t, int32(atOnce), opened.Load())
+		})
+	}
 }
 
 func TestDecide_UnreadableServiceIdentity(t *testing.T) {
