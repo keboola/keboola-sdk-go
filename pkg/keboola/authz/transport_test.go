@@ -197,6 +197,22 @@ func TestClose_ClosesTheIdleConnectionsOfItsOwnTransport(t *testing.T) {
 	}
 }
 
+// No answer at all and an answer which cannot be read are told apart in the log.
+func TestAsk_SaysThatThereWasNoAnswer(t *testing.T) {
+	t.Parallel()
+
+	server := newConnection(t, func(http.ResponseWriter, *http.Request, []byte, int) {
+		panic(http.ErrAbortHandler)
+	})
+	client := newClient(t, testConfig(t, server.server.URL, &records{}))
+
+	_, err := client.Ask(context.Background(), subject(), []authz.Check{{Action: "queue:job:list"}})
+	require.ErrorContains(t, err, "no answer")
+	var checkErr *authz.Error
+	require.ErrorAs(t, err, &checkErr)
+	assert.Zero(t, checkErr.Status)
+}
+
 // A body which breaks off is a failure of the transport at every status: the call
 // is repeated, and without an answer it is refused.
 func TestDecide_ABodyWhichBreaksOffIsRepeatedAtEveryStatus(t *testing.T) {
