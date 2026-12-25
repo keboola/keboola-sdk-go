@@ -47,6 +47,37 @@ func TestDisabled_TheRuleDecidesAndIsRecorded(t *testing.T) {
 	}, actions, "a Legacy project is not recorded")
 }
 
+func TestDisabled_ACloseWhichGivesUpEndsTheRecords(t *testing.T) {
+	t.Parallel()
+
+	writing, release := make(chan struct{}), make(chan struct{})
+	var written atomic.Int32
+	client, err := authz.Disabled(authz.RecorderFunc(func(context.Context, authz.Comparison) {
+		if written.Add(1) == 1 {
+			close(writing)
+			<-release
+		}
+	}))
+	require.NoError(t, err)
+
+	list := question(enforced(), ruleSays(true))
+	list.Checks = []authz.Check{{Action: authz.ActionJobList}, {Action: authz.ActionScheduleList}}
+	decided := make(chan error, 1)
+	go func() {
+		_, err := client.Decide(context.Background(), list)
+		decided <- err
+	}()
+	<-writing
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	require.ErrorIs(t, client.Close(ctx), context.DeadlineExceeded)
+
+	close(release)
+	require.NoError(t, <-decided)
+	assert.Equal(t, int32(1), written.Load())
+}
+
 func TestDisabled_RecordsNothingAfterClose(t *testing.T) {
 	t.Parallel()
 

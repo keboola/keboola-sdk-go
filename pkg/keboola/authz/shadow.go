@@ -92,6 +92,10 @@ func (c *Client) recordSwitchedOff(ctx context.Context, subject Subject, checks 
 	defer c.shadowWait.Done()
 
 	for i, check := range checks {
+		// Close gave up waiting, the service expects no record any more.
+		if c.shadowStop.Err() != nil {
+			return
+		}
 		comparison := newComparison(subject, check, decisions[i].Allowed)
 		comparison.Outcome = OutcomeSwitchedOff
 		c.record(ctx, comparison)
