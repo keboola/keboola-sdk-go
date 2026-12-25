@@ -403,6 +403,128 @@ func TestShadow_CloseDuringASkippedRecord(t *testing.T) {
 	assert.Equal(t, int32(1), skipped.Load())
 }
 
+// A Recorder which waits for its context ends when Close gives up, wherever its
+// record is written.
+func TestClose_EndsTheContextOfARecorder(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		features []string
+		disabled bool
+		outcome  authz.Outcome
+	}{
+		"a difference":   {[]string{authz.FeatureShadow}, false, authz.OutcomeDifference},
+		"a skipped call": {[]string{authz.FeatureShadow}, false, authz.OutcomeSkipped},
+		"switched off":   {enforced(), true, authz.OutcomeSwitchedOff},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			// The call which takes the only place ends with the test.
+			free := make(chan struct{})
+			ok := answerAll(false, "deny")
+			server := newConnection(t, func(w http.ResponseWriter, r *http.Request, body []byte, n int) {
+				if tc.outcome == authz.OutcomeSkipped {
+					select {
+					case <-free:
+					case <-r.Context().Done():
+					}
+				}
+				ok(w, r, body, n)
+			})
+			t.Cleanup(func() { close(free) })
+
+			writing, ended := make(chan struct{}), make(chan error, 1)
+			recorder := authz.RecorderFunc(func(ctx context.Context, c authz.Comparison) {
+				if c.Outcome != tc.outcome {
+					return
+				}
+				close(writing)
+				<-ctx.Done()
+				ended <- ctx.Err()
+			})
+			cfg := testConfig(t, server.server.URL, recorder)
+			cfg.ShadowTimeout = 10 * time.Second
+			cfg.ShadowConcurrency = 1
+			client := newClient(t, cfg)
+			if tc.disabled {
+				var err error
+				client, err = authz.Disabled(recorder)
+				require.NoError(t, err)
+			}
+
+			decide := func() {
+				_, err := client.Decide(context.Background(), question(tc.features, ruleSays(true)))
+				assert.NoError(t, err)
+			}
+			if tc.outcome == authz.OutcomeSkipped {
+				decide()
+			}
+			decided := make(chan struct{})
+			go func() {
+				defer close(decided)
+				decide()
+			}()
+			<-writing
+
+			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+			defer cancel()
+			require.ErrorIs(t, client.Close(ctx), context.DeadlineExceeded)
+
+			select {
+			case err := <-ended:
+				require.ErrorIs(t, err, context.Canceled)
+			case <-time.After(5 * time.Second):
+				t.Fatal("the context of the Recorder did not end")
+			}
+			<-decided
+			closeClient(t, client)
+		})
+	}
+}
+
+// A record written in the request itself ends with the request.
+func TestDecide_ARecordInTheRequestEndsWithIt(t *testing.T) {
+	t.Parallel()
+
+	for name, disabled := range map[string]bool{"a skipped call": false, "switched off": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			free := make(chan struct{})
+			ok := answerAll(false, "allow")
+			server := newConnection(t, func(w http.ResponseWriter, r *http.Request, body []byte, n int) {
+				<-free
+				ok(w, r, body, n)
+			})
+			var seen error
+			recorder := authz.RecorderFunc(func(ctx context.Context, _ authz.Comparison) { seen = ctx.Err() })
+			cfg := testConfig(t, server.server.URL, recorder)
+			cfg.ShadowConcurrency = 1
+			client := newClient(t, cfg)
+			features := []string{authz.FeatureShadow}
+			if disabled {
+				var err error
+				client, err = authz.Disabled(recorder)
+				require.NoError(t, err)
+				features = enforced()
+			} else {
+				_, err := client.Decide(context.Background(), question(features, ruleSays(true)))
+				require.NoError(t, err)
+			}
+
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			_, err := client.Decide(ctx, question(features, ruleSays(true)))
+			require.NoError(t, err)
+			require.ErrorIs(t, seen, context.Canceled)
+
+			close(free)
+			closeClient(t, client)
+		})
+	}
+}
+
 func TestShadow_AClosedClientComparesNothing(t *testing.T) {
 	t.Parallel()
 

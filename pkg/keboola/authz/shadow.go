@@ -50,6 +50,10 @@ type Comparison struct {
 // It is called concurrently, and with OutcomeSkipped and OutcomeSwitchedOff
 // from the request itself, which waits for it. It must be safe for that and
 // quick.
+//
+// Its context holds the values of the request. It ends when Close gives up
+// waiting and, for a record written in the request itself, with the request. It
+// is not to be used after the call returns.
 type Recorder interface {
 	RecordAuthzComparison(ctx context.Context, comparison Comparison)
 }
@@ -102,6 +106,11 @@ func (c *Client) begin() bool {
 // recordAll is the only way to the Recorder. After a Close which gave up
 // waiting the service expects no record any more.
 func (c *Client) recordAll(ctx context.Context, comparisons []Comparison) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	// A Recorder which waits for its context is released by the same Close.
+	defer context.AfterFunc(c.shadowStop, cancel)()
+
 	for _, comparison := range comparisons {
 		if c.shadowStop.Err() != nil {
 			return
@@ -128,9 +137,10 @@ func (c *Client) compare(ctx context.Context, subject Subject, checks []Check, d
 		return
 	}
 
-	ctx = context.WithoutCancel(ctx)
 	select {
 	case c.shadowSlots <- struct{}{}:
+		// The comparison and its records outlive the request.
+		ctx := context.WithoutCancel(ctx)
 		checks = slices.Clone(checks)
 		// The answer says which outcome each of them has.
 		comparisons := newComparisons(subject, checks, decisions, "")
@@ -208,7 +218,8 @@ func logPanic(where string) {
 }
 
 // Close stops new comparisons and waits for the running ones, up to the end of
-// the context. Those still running then are cancelled and record nothing more.
+// the context. Those still running then are cancelled, as is the context of a
+// Recorder, and record nothing more.
 // The idle connections of a transport the Client made itself are closed. Calls
 // whose answer decides still work after Close, and it does not wait for them.
 func (c *Client) Close(ctx context.Context) error {
