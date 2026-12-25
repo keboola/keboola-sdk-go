@@ -37,6 +37,9 @@ func TestDecide_Errors(t *testing.T) {
 		{"identity forbidden", 403, "authz.subjectInvalid", authz.ErrUnavailable, 1},
 		{"caller not allowed", 403, "authz.callerNotAllowed", authz.ErrUnavailable, 1},
 		{"evaluation unavailable", 503, "authz.evaluationUnavailable", authz.ErrUnavailable, 2},
+		// No answer in either try stays an error.
+		{"bad gateway", 502, "", authz.ErrUnavailable, 2},
+		{"gateway timeout", 504, "", authz.ErrUnavailable, 2},
 		{"not configured", 500, "authz.notConfigured", authz.ErrUnavailable, 1},
 		{"created", 201, "", authz.ErrUnavailable, 1},
 	}

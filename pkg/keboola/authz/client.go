@@ -47,7 +47,8 @@ type Config struct {
 	// keeps no cookies and has no timeout of its own.
 	HTTPClient *http.Client
 	// Timeout bounds one attempt of a call whose answer decides. Such a call is
-	// tried twice on a timeout, a failure of the transport or HTTP 503.
+	// tried twice on a timeout, a failure of the transport or HTTP 502, 503 or
+	// 504.
 	Timeout time.Duration
 	// ShadowTimeout bounds a whole comparison, all calls of a long list together.
 	// No call of a comparison is repeated.
@@ -436,8 +437,8 @@ func statusError(status int, err error, credential Credential) *Error {
 	return out
 }
 
-// isRetryable reports a timeout, a failure of the transport or HTTP 503. The
-// call changes nothing, so it is safe to repeat.
+// isRetryable reports a timeout, a failure of the transport or HTTP 502, 503 or
+// 504. The call changes nothing, so it is safe to repeat.
 func isRetryable(ctx context.Context, err error) bool {
 	var checkErr *Error
 	if ctx.Err() != nil || !errors.As(err, &checkErr) {
@@ -447,7 +448,12 @@ func isRetryable(ctx context.Context, err error) bool {
 	transportFailed := checkErr.cause != nil && (checkErr.Status == 0 || checkErr.Status == http.StatusOK) &&
 		!isLocal(checkErr.cause)
 
-	return transportFailed || checkErr.Status == http.StatusServiceUnavailable
+	switch checkErr.Status {
+	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	default:
+		return transportFailed
+	}
 }
 
 // identityError is a failure to sign in as the service, before anything is sent.

@@ -440,7 +440,9 @@ func TestDecide_RetriesOnce(t *testing.T) {
 	t.Parallel()
 
 	failures := map[string]func(w http.ResponseWriter, r *http.Request){
+		"502":     func(w http.ResponseWriter, _ *http.Request) { respond(w, http.StatusBadGateway, `{}`) },
 		"503":     func(w http.ResponseWriter, _ *http.Request) { respond(w, http.StatusServiceUnavailable, `{}`) },
+		"504":     func(w http.ResponseWriter, _ *http.Request) { respond(w, http.StatusGatewayTimeout, `{}`) },
 		"timeout": func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() },
 		"broken connection": func(w http.ResponseWriter, _ *http.Request) {
 			panic(http.ErrAbortHandler)
