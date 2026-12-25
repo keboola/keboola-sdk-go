@@ -69,6 +69,37 @@ func TestShadow_RecordsOnlyWhatDiffers(t *testing.T) {
 	}
 }
 
+// A record says what was asked and what each side decided.
+func TestShadow_ARecordHoldsTheWholeCheck(t *testing.T) {
+	t.Parallel()
+
+	server := newConnection(t, func(w http.ResponseWriter, _ *http.Request, _ []byte, _ int) {
+		respond(w, http.StatusOK, `{"enforced":false,"results":[`+
+			`{"action":"queue:job:run","decision":"deny","deniedBy":"grants"}]}`)
+	})
+	recorder := &records{}
+	client := newClient(t, testConfig(t, server.server.URL, recorder))
+
+	q := question([]string{authz.FeatureShadow}, ruleSays(true))
+	q.Checks = []authz.Check{
+		{Action: authz.ActionJobRun, BranchID: authz.BranchID(456), ComponentID: "keboola.ex-db-mysql"},
+	}
+	_, err := client.Decide(context.Background(), q)
+	require.NoError(t, err)
+	closeClient(t, client)
+
+	assert.Equal(t, []authz.Comparison{{
+		Outcome:           authz.OutcomeDifference,
+		ProjectID:         123,
+		Action:            authz.ActionJobRun,
+		Branch:            authz.BranchID(456),
+		ComponentID:       "keboola.ex-db-mysql",
+		RuleAllowed:       true,
+		ConnectionAllowed: false,
+		DeniedBy:          "grants",
+	}}, recorder.all())
+}
+
 func TestShadow_NoAnswerIsOnlyRecorded(t *testing.T) {
 	t.Parallel()
 
