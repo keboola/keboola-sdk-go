@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -517,16 +519,73 @@ func TestDecide_OnlyStatus200IsAnAnswer(t *testing.T) {
 func TestDecide_ATooLargeAnswerIsNoAnswer(t *testing.T) {
 	t.Parallel()
 
+	const limit = 1 << 20
 	body := `{"enforced":true,"results":[{"action":"stream:source:manage","decision":"allow"}]}`
+	for length, tooLarge := range map[int]bool{limit: false, limit + 1: true} {
+		server := newConnection(t, func(w http.ResponseWriter, _ *http.Request, _ []byte, _ int) {
+			respond(w, http.StatusOK, body+strings.Repeat(" ", length-len(body)))
+		})
+		client := newClient(t, testConfig(t, server.server.URL, &records{}))
+
+		decision, err := decideOne(t, client, context.Background(), question(enforced(), ruleMustNotRun(t)))
+		assert.Equal(t, !tooLarge, decision.Allowed, length)
+		assert.Len(t, server.received(), 1, length)
+		if !tooLarge {
+			require.NoError(t, err)
+
+			continue
+		}
+		require.ErrorIs(t, err, authz.ErrUnavailable)
+	}
+}
+
+// The body of every answer is closed, so that its connection is free again.
+func TestAsk_ClosesTheBodyOfTheAnswer(t *testing.T) {
+	t.Parallel()
+
+	var closed atomic.Int32
+	cfg := testConfig(t, "https://connection.example.com", &records{})
+	cfg.HTTPClient = &http.Client{Transport: roundTripper(func(req *http.Request) (*http.Response, error) {
+		body := &closeCounter{
+			Reader: strings.NewReader(`{"enforced":true,"results":[{"action":"queue:job:list","decision":"allow"}]}`),
+			closed: &closed,
+		}
+
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: body, Request: req}, nil
+	})}
+
+	_, err := newClient(t, cfg).Ask(context.Background(), subject(), []authz.Check{{Action: "queue:job:list"}})
+	require.NoError(t, err)
+	assert.Equal(t, int32(1), closed.Load())
+}
+
+type closeCounter struct {
+	io.Reader
+
+	closed *atomic.Int32
+}
+
+func (c *closeCounter) Close() error {
+	c.closed.Add(1)
+
+	return nil
+}
+
+// An answer which breaks off keeps the reason in the error.
+func TestAsk_AnAnswerWhichBreaksOffKeepsItsCause(t *testing.T) {
+	t.Parallel()
+
 	server := newConnection(t, func(w http.ResponseWriter, _ *http.Request, _ []byte, _ int) {
-		respond(w, http.StatusOK, body+strings.Repeat(" ", 1<<20))
+		w.Header().Set("Content-Length", "1000")
+		respond(w, http.StatusOK, `{"enforced":true`)
 	})
 	client := newClient(t, testConfig(t, server.server.URL, &records{}))
 
-	decision, err := decideOne(t, client, context.Background(), question(enforced(), ruleMustNotRun(t)))
-	require.ErrorIs(t, err, authz.ErrUnavailable)
-	assert.False(t, decision.Allowed)
-	assert.Len(t, server.received(), 1)
+	_, err := client.Ask(context.Background(), subject(), []authz.Check{{Action: "queue:job:list"}})
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	var checkErr *authz.Error
+	require.ErrorAs(t, err, &checkErr)
+	assert.Equal(t, http.StatusOK, checkErr.Status)
 }
 
 func TestAsk_SendsStoredBranch(t *testing.T) {
