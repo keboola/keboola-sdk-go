@@ -47,6 +47,19 @@ func TestSubject_HidesTheCredential(t *testing.T) {
 	}
 }
 
+func TestCredential_ShowsThatItIsRedacted(t *testing.T) {
+	t.Parallel()
+
+	credential := authz.NewCredential(userCredential)
+	encoded, err := json.Marshal(credential)
+	require.NoError(t, err)
+
+	assert.JSONEq(t, `"[redacted]"`, string(encoded))
+	assert.Equal(t, "[redacted]", credential.String())
+	assert.Equal(t, "[redacted]", credential.GoString())
+	assert.Equal(t, "[redacted]", credential.LogValue().String())
+}
+
 func TestCredential_InJSONAndBehindTheScheme(t *testing.T) {
 	t.Parallel()
 

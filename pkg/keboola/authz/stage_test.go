@@ -19,6 +19,7 @@ func TestStage_String(t *testing.T) {
 		{authz.StageShadow, "shadow"},
 		{authz.StageEnforced, "enforced"},
 		{authz.Stage(-1), "unknown"},
+		{authz.Stage(3), "unknown"},
 		{authz.Stage(99), "unknown"},
 	}
 

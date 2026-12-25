@@ -112,3 +112,21 @@ func TestDecide_KeepsNoPartOfALongCredential(t *testing.T) {
 		assert.Equal(t, "exception-0f3a9c", checkErr.ExceptionID)
 	})
 }
+
+// A credential shorter than the part which is looked for is found as a whole.
+func TestDecide_KeepsNoShortCredential(t *testing.T) {
+	t.Parallel()
+
+	server := newConnection(t, func(w http.ResponseWriter, _ *http.Request, _ []byte, _ int) {
+		respond(w, http.StatusBadRequest, `{"code":"invalid-s3cr3-token","exceptionId":"exception-1"}`)
+	})
+	client := newClient(t, testConfig(t, server.server.URL, &records{}))
+	q := question(enforced(), ruleMustNotRun(t))
+	q.Subject.Credential = authz.NewCredential("s3cr3")
+
+	_, err := client.Decide(context.Background(), q)
+	var checkErr *authz.Error
+	require.ErrorAs(t, err, &checkErr)
+	assert.Empty(t, checkErr.Code)
+	assert.Equal(t, "exception-1", checkErr.ExceptionID)
+}

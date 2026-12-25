@@ -172,6 +172,19 @@ func TestDecide_ANotEnforcedProjectIsToldFromAnOutage(t *testing.T) {
 	})
 }
 
+// ErrNotEnforced is the only error which comes on top of the kind.
+func TestDecide_NotEnforcedMatchesNoOtherError(t *testing.T) {
+	t.Parallel()
+
+	server := newConnection(t, answerAll(false, "allow"))
+	client := newClient(t, testConfig(t, server.server.URL, &records{}))
+
+	_, err := client.Ask(context.Background(), subject(), []authz.Check{{Action: authz.ActionJobList}})
+	require.ErrorIs(t, err, authz.ErrNotEnforced)
+	require.NotErrorIs(t, err, authz.ErrSubjectInvalid)
+	require.NotErrorIs(t, err, context.Canceled)
+}
+
 func TestError_BuiltByACaller(t *testing.T) {
 	t.Parallel()
 

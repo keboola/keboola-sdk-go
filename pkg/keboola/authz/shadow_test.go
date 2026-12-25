@@ -156,6 +156,83 @@ func TestShadow_ARecordIsWrittenWithTheContextOfTheRequest(t *testing.T) {
 	closeClient(t, client)
 }
 
+// A skipped record and a record of a difference get the context of the request.
+func TestShadow_EveryRecordGetsTheValuesOfTheRequest(t *testing.T) {
+	t.Parallel()
+
+	type key struct{}
+
+	release := make(chan struct{})
+	ok := answerAll(false, "deny")
+	server := newConnection(t, func(w http.ResponseWriter, r *http.Request, body []byte, n int) {
+		<-release
+		ok(w, r, body, n)
+	})
+	var lock sync.Mutex
+	values := map[authz.Outcome]any{}
+	cfg := testConfig(t, server.server.URL, authz.RecorderFunc(func(ctx context.Context, c authz.Comparison) {
+		lock.Lock()
+		defer lock.Unlock()
+		values[c.Outcome] = ctx.Value(key{})
+	}))
+	cfg.ShadowConcurrency = 1
+	client := newClient(t, cfg)
+
+	ctx := context.WithValue(context.Background(), key{}, "of the request")
+	for range 2 {
+		_, err := client.Decide(ctx, question([]string{authz.FeatureShadow}, ruleSays(true)))
+		require.NoError(t, err)
+	}
+	close(release)
+	closeClient(t, client)
+
+	lock.Lock()
+	defer lock.Unlock()
+	assert.Equal(t, map[authz.Outcome]any{
+		authz.OutcomeSkipped: "of the request", authz.OutcomeDifference: "of the request",
+	}, values)
+}
+
+func TestShadow_EveryCheckWithoutAnAnswerIsRecorded(t *testing.T) {
+	t.Parallel()
+
+	server := newConnection(t, func(w http.ResponseWriter, _ *http.Request, _ []byte, _ int) {
+		respond(w, http.StatusInternalServerError, `{}`)
+	})
+	recorder := &records{}
+	client := newClient(t, testConfig(t, server.server.URL, recorder))
+
+	q := question([]string{authz.FeatureShadow}, ruleSays(true))
+	q.Checks = []authz.Check{{Action: authz.ActionJobList}, {Action: authz.ActionScheduleList}}
+	_, err := client.Decide(context.Background(), q)
+	require.NoError(t, err)
+	closeClient(t, client)
+
+	var actions []string
+	for _, comparison := range recorder.all() {
+		assert.Equal(t, authz.OutcomeNoAnswer, comparison.Outcome)
+		actions = append(actions, comparison.Action)
+	}
+	assert.Equal(t, []string{authz.ActionJobList, authz.ActionScheduleList}, actions)
+}
+
+// Not parallel: it takes the output of the standard logger.
+func TestShadow_NothingIsLoggedWithoutAPanic(t *testing.T) {
+	var out syncBuffer
+	previous := log.Writer()
+	log.SetOutput(&out)
+	defer log.SetOutput(previous)
+
+	server := newConnection(t, answerAll(false, "deny"))
+	client := newClient(t, testConfig(t, server.server.URL, &records{}))
+
+	_, err := client.Decide(context.Background(), question([]string{authz.FeatureShadow}, ruleSays(true)))
+	require.NoError(t, err)
+	closeClient(t, client)
+
+	assert.Empty(t, out.String())
+}
+
 func TestShadow_TheRequestDoesNotWait(t *testing.T) {
 	t.Parallel()
 

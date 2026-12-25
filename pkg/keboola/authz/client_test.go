@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -160,6 +161,12 @@ func TestDecide_AnswerWhichIsNoAnswer(t *testing.T) {
 			require.ErrorIs(t, err, authz.ErrUnavailable)
 			assert.False(t, decision.Allowed)
 			assert.NotContains(t, err.Error(), userCredential)
+			var checkErr *authz.Error
+			require.ErrorAs(t, err, &checkErr)
+			// An answer which is read but not enforced leaves no status in the error.
+			if name != "not enforced" {
+				assert.Equal(t, http.StatusOK, checkErr.Status)
+			}
 		})
 	}
 }
@@ -269,6 +276,9 @@ func TestDecide_UnreadableServiceIdentity(t *testing.T) {
 
 	_, err := client.Decide(context.Background(), question(enforced(), ruleMustNotRun(t)))
 	require.ErrorIs(t, err, authz.ErrUnavailable)
+	// The reason why the identity cannot be read stays in the error.
+	var pathErr *os.PathError
+	require.ErrorAs(t, err, &pathErr)
 	assert.Empty(t, server.received())
 }
 
@@ -336,12 +346,69 @@ func TestAsk_EveryPartOfADecidingListMustBeEnforced(t *testing.T) {
 	}
 }
 
+func TestDecide_AnEmptyQuestionIsUnavailableAtEveryStage(t *testing.T) {
+	t.Parallel()
+
+	client := newClient(t, testConfig(t, "https://connection.example.com", &records{}))
+	for _, features := range [][]string{nil, {authz.FeatureShadow}, enforced()} {
+		q := question(features, ruleMustNotRun(t))
+		q.Checks = nil
+		decisions, err := client.Decide(context.Background(), q)
+		require.ErrorIs(t, err, authz.ErrUnavailable, "%v", features)
+		assert.Empty(t, decisions)
+	}
+}
+
+// An answer names each action and only a refusal has a reason.
+func TestAsk_AResultHoldsItsActionAndOnlyARefusalAReason(t *testing.T) {
+	t.Parallel()
+
+	server := newConnection(t, func(w http.ResponseWriter, _ *http.Request, _ []byte, _ int) {
+		respond(w, http.StatusOK, `{"enforced":true,"results":[
+			{"action":"queue:job:list","decision":"allow","deniedBy":"grants"},
+			{"action":"scheduler:schedule:list","decision":"deny","deniedBy":"grants"}]}`)
+	})
+	client := newClient(t, testConfig(t, server.server.URL, &records{}))
+
+	results, err := client.Ask(context.Background(), subject(),
+		[]authz.Check{{Action: authz.ActionJobList}, {Action: authz.ActionScheduleList}})
+	require.NoError(t, err)
+	assert.Equal(t, []authz.Result{
+		{Action: authz.ActionJobList, Allowed: true},
+		{Action: authz.ActionScheduleList, DeniedBy: "grants"},
+	}, results)
+}
+
+// The repeated call ends with the request, not with its own timeout.
+func TestDecide_ACallerWhoLeavesEndsTheRepeatedCall(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	server := newConnection(t, func(w http.ResponseWriter, r *http.Request, _ []byte, n int) {
+		if n == 1 {
+			respond(w, http.StatusServiceUnavailable, `{}`)
+
+			return
+		}
+		cancel()
+		<-r.Context().Done()
+	})
+	client := newClient(t, testConfig(t, server.server.URL, &records{}))
+
+	_, err := client.Decide(ctx, question(enforced(), ruleMustNotRun(t)))
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Len(t, server.received(), 2)
+}
+
 func TestNewClient_RequiresConfig(t *testing.T) {
 	t.Parallel()
 
 	changes := map[string]func(*authz.Config){
 		"url":            func(c *authz.Config) { c.ConnectionURL = "" },
 		"url scheme":     func(c *authz.Config) { c.ConnectionURL = "connection.example.com" },
+		"other scheme":   func(c *authz.Config) { c.ConnectionURL = "ftp://connection.example.com" },
+		"url host":       func(c *authz.Config) { c.ConnectionURL = "https:///path" },
+		"unparsable url": func(c *authz.Config) { c.ConnectionURL = "http://[::1" },
 		"timeout":        func(c *authz.Config) { c.Timeout = 0 },
 		"shadow timeout": func(c *authz.Config) { c.ShadowTimeout = 0 },
 		"concurrency":    func(c *authz.Config) { c.ShadowConcurrency = 0 },

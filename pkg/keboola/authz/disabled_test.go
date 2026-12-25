@@ -86,10 +86,32 @@ func TestDisabled_RecordsNothingAfterClose(t *testing.T) {
 	require.NoError(t, err)
 	closeClient(t, client)
 
-	decision, err := decideOne(t, client, context.Background(), question(enforced(), ruleSays(true)))
-	require.NoError(t, err)
-	assert.Equal(t, authz.Decision{Allowed: true, Source: authz.SourceRule}, decision)
+	// A second question and a second Close find the Client as free as the first.
+	for range 2 {
+		decision, err := decideOne(t, client, context.Background(), question(enforced(), ruleSays(true)))
+		require.NoError(t, err)
+		assert.Equal(t, authz.Decision{Allowed: true, Source: authz.SourceRule}, decision)
+		closeClient(t, client)
+	}
 	assert.Empty(t, recorder.all())
+}
+
+func TestDisabled_RecordsWithTheContextOfTheRequest(t *testing.T) {
+	t.Parallel()
+
+	type key struct{}
+
+	var value any
+	client, err := authz.Disabled(authz.RecorderFunc(func(ctx context.Context, _ authz.Comparison) {
+		value = ctx.Value(key{})
+	}))
+	require.NoError(t, err)
+
+	ctx := context.WithValue(context.Background(), key{}, "of the request")
+	_, err = client.Decide(ctx, question(enforced(), ruleSays(true)))
+	require.NoError(t, err)
+	assert.Equal(t, "of the request", value)
+	closeClient(t, client)
 }
 
 func TestDisabled_CloseWaitsForARecordBeingWritten(t *testing.T) {

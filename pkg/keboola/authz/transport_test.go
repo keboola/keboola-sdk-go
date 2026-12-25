@@ -38,6 +38,97 @@ func TestDecide_FollowsNoRedirect(t *testing.T) {
 
 // A second burst of calls runs on the connections of the first one. The default
 // transport would keep two of them.
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+// A service may put a RoundTripper of its own in the place of the default
+// transport. Not parallel: it replaces a variable of net/http.
+func TestNewClient_UsesADefaultTransportOfTheService(t *testing.T) {
+	server := newConnection(t, answerAll(true, "allow"))
+
+	original := http.DefaultTransport
+	var used atomic.Int32
+	http.DefaultTransport = roundTripper(func(req *http.Request) (*http.Response, error) {
+		used.Add(1)
+
+		return original.RoundTrip(req)
+	})
+	defer func() { http.DefaultTransport = original }()
+
+	client := newClient(t, testConfig(t, server.server.URL, &records{}))
+	_, err := client.Ask(context.Background(), subject(), []authz.Check{{Action: authz.ActionJobList}})
+	require.NoError(t, err)
+	assert.Equal(t, int32(1), used.Load())
+}
+
+// The context of a call ends with the call, also where the request lives on.
+func TestAsk_TheContextOfACallEndsWithIt(t *testing.T) {
+	t.Parallel()
+
+	server := newConnection(t, answerAll(true, "allow"))
+	var sent context.Context
+	cfg := testConfig(t, server.server.URL, &records{})
+	cfg.HTTPClient = &http.Client{Transport: roundTripper(func(req *http.Request) (*http.Response, error) {
+		sent = req.Context()
+
+		return http.DefaultTransport.RoundTrip(req)
+	})}
+	client := newClient(t, cfg)
+
+	_, err := client.Ask(context.Background(), subject(), []authz.Check{{Action: authz.ActionJobList}})
+	require.NoError(t, err)
+	require.ErrorIs(t, sent.Err(), context.Canceled)
+}
+
+// A request which ended between an answer worth a repeat and the repeat is not
+// repeated: the answer stays the error.
+func TestDecide_NoRepeatOnceTheRequestEnded(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var calls atomic.Int32
+	cfg := testConfig(t, "https://connection.example.com", &records{})
+	cfg.HTTPClient = &http.Client{Transport: roundTripper(func(req *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		cancel()
+
+		return &http.Response{
+			StatusCode: http.StatusServiceUnavailable, Header: http.Header{}, Body: http.NoBody, Request: req,
+		}, nil
+	})}
+	client := newClient(t, cfg)
+
+	_, err := client.Decide(ctx, question(enforced(), ruleMustNotRun(t)))
+	var checkErr *authz.Error
+	require.ErrorAs(t, err, &checkErr)
+	assert.Equal(t, http.StatusServiceUnavailable, checkErr.Status)
+	assert.Equal(t, int32(1), calls.Load())
+}
+
+// The call of a comparison carries the values of the request, for example its trace.
+func TestShadow_TheCallCarriesTheValuesOfTheRequest(t *testing.T) {
+	t.Parallel()
+
+	type key struct{}
+
+	server := newConnection(t, answerAll(false, "allow"))
+	sent := make(chan any, 1)
+	cfg := testConfig(t, server.server.URL, &records{})
+	cfg.HTTPClient = &http.Client{Transport: roundTripper(func(req *http.Request) (*http.Response, error) {
+		sent <- req.Context().Value(key{})
+
+		return http.DefaultTransport.RoundTrip(req)
+	})}
+	client := newClient(t, cfg)
+
+	ctx := context.WithValue(context.Background(), key{}, "of the request")
+	_, err := client.Decide(ctx, question([]string{authz.FeatureShadow}, ruleSays(true)))
+	require.NoError(t, err)
+	assert.Equal(t, "of the request", <-sent)
+	closeClient(t, client)
+}
+
 func TestNewClient_KeepsIdleConnectionsOfTheDefaultTransport(t *testing.T) {
 	t.Parallel()
 
