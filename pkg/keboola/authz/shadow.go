@@ -108,25 +108,30 @@ func (c *Client) compare(ctx context.Context, subject Subject, checks []Check, d
 		comparisons[i] = newComparison(subject, check, decisions[i].Allowed)
 	}
 
-	if c.start(func() { c.runComparison(ctx, subject, checks, comparisons) }) {
-		return
-	}
-
-	for _, comparison := range comparisons {
-		comparison.Outcome = OutcomeSkipped
-		c.record(ctx, comparison)
-	}
+	c.start(
+		func() { c.runComparison(ctx, subject, checks, comparisons) },
+		func() {
+			for _, comparison := range comparisons {
+				// Close gave up waiting, the service expects no record any more.
+				if c.shadowStop.Err() != nil {
+					return
+				}
+				comparison.Outcome = OutcomeSkipped
+				c.record(ctx, comparison)
+			}
+		},
+	)
 }
 
-// start runs a comparison in the background. It returns false if too many are
-// running. A closed Client runs nothing and returns true: there is nothing to
-// record.
-func (c *Client) start(comparison func()) bool {
+// start runs a comparison in the background, or skipped in the calling
+// goroutine if too many are running. Close waits for both. A closed Client runs
+// neither: there is nothing to record.
+func (c *Client) start(comparison, skipped func()) {
 	c.shadowLock.Lock()
-	defer c.shadowLock.Unlock()
-
 	if c.closed {
-		return true
+		c.shadowLock.Unlock()
+
+		return
 	}
 
 	select {
@@ -136,10 +141,13 @@ func (c *Client) start(comparison func()) bool {
 			defer logPanic("a comparison")
 			comparison()
 		})
-
-		return true
+		c.shadowLock.Unlock()
 	default:
-		return false
+		c.shadowWait.Add(1)
+		c.shadowLock.Unlock()
+		defer c.shadowWait.Done()
+
+		skipped()
 	}
 }
 

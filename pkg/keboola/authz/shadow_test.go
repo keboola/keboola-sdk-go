@@ -206,6 +206,63 @@ func TestShadow_APanicOfASkippedRecordStaysInside(t *testing.T) {
 	closeClient(t, client)
 }
 
+// A skipped comparison is recorded in the request itself. Close waits for that
+// record too, and a Close which gave up lets no further one start.
+func TestShadow_CloseDuringASkippedRecord(t *testing.T) {
+	t.Parallel()
+
+	answer := make(chan struct{})
+	ok := answerAll(false, "deny")
+	server := newConnection(t, func(w http.ResponseWriter, r *http.Request, body []byte, n int) {
+		<-answer
+		ok(w, r, body, n)
+	})
+
+	compared, writing, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var skipped atomic.Int32
+	cfg := testConfig(t, server.server.URL, authz.RecorderFunc(func(_ context.Context, c authz.Comparison) {
+		if c.Outcome != authz.OutcomeSkipped {
+			close(compared)
+
+			return
+		}
+		if skipped.Add(1) == 1 {
+			close(writing)
+			<-release
+		}
+	}))
+	cfg.ShadowTimeout = 10 * time.Second
+	cfg.ShadowConcurrency = 1
+	client := newClient(t, cfg)
+
+	_, err := client.Decide(context.Background(), question([]string{authz.FeatureShadow}, ruleSays(true)))
+	require.NoError(t, err)
+
+	// The only place is taken, both checks of this request are skipped.
+	list := question([]string{authz.FeatureShadow}, ruleSays(true))
+	list.Checks = []authz.Check{{Action: authz.ActionJobList}, {Action: authz.ActionScheduleList}}
+	decided := make(chan error, 1)
+	go func() {
+		_, err := client.Decide(context.Background(), list)
+		decided <- err
+	}()
+	<-writing
+
+	// The comparison in the background ends, so that only the skipped record
+	// is left for Close to wait for.
+	close(answer)
+	<-compared
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	require.ErrorIs(t, client.Close(ctx), context.DeadlineExceeded)
+
+	close(release)
+	require.NoError(t, <-decided)
+	closeClient(t, client)
+	assert.Equal(t, int32(1), skipped.Load())
+}
+
 func TestShadow_AClosedClientComparesNothing(t *testing.T) {
 	t.Parallel()
 
