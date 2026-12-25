@@ -226,6 +226,33 @@ func TestStorageTokenExchanger_RejectsNonProgrammaticToken(t *testing.T) {
 	assert.NotContains(t, exchangeErr.Error(), "1234-123456-abcdef")
 }
 
+// The exchanger reads the scheme of a subject token as management.BearerValue
+// does, which the resolver transport uses.
+func TestStorageTokenExchanger_SubjectTokenScheme(t *testing.T) {
+	t.Parallel()
+
+	for _, subjectToken := range []string{
+		"kbc_at_secret",
+		"Bearer kbc_at_secret",
+		"Bearer\tkbc_at_secret",
+		"bearer   kbc_at_secret",
+		"  BEARER \t kbc_at_secret  ",
+	} {
+		var sent atomic.Value
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			sent.Store(r.Header.Get(management.HeaderSubjectToken))
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(resolverOK))
+		}))
+
+		_, err := newTestExchanger(t, server).Exchange(context.Background(), subjectToken, 123)
+		server.Close()
+
+		require.NoError(t, err, "%q", subjectToken)
+		assert.Equal(t, "Bearer kbc_at_secret", sent.Load(), "%q", subjectToken)
+	}
+}
+
 // A connection URL with a trailing slash must not produce a double slash in
 // the resolver request path.
 func TestStorageTokenExchanger_TrailingSlashURL(t *testing.T) {
