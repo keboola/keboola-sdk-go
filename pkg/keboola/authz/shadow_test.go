@@ -168,6 +168,9 @@ func TestShadow_EveryRecordGetsTheValuesOfTheRequest(t *testing.T) {
 		<-release
 		ok(w, r, body, n)
 	})
+	// Also from a cleanup: a failed assertion must not leave the server waiting.
+	unblock := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(unblock)
 	var lock sync.Mutex
 	values := map[authz.Outcome]any{}
 	cfg := testConfig(t, server.server.URL, authz.RecorderFunc(func(ctx context.Context, c authz.Comparison) {
@@ -183,7 +186,7 @@ func TestShadow_EveryRecordGetsTheValuesOfTheRequest(t *testing.T) {
 		_, err := client.Decide(ctx, question([]string{authz.FeatureShadow}, ruleSays(true)))
 		require.NoError(t, err)
 	}
-	close(release)
+	unblock()
 	closeClient(t, client)
 
 	lock.Lock()
@@ -242,6 +245,9 @@ func TestShadow_TheRequestDoesNotWait(t *testing.T) {
 		<-release
 		ok(w, r, body, n)
 	})
+	// Also from a cleanup: a failed assertion must not leave the server waiting.
+	unblock := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(unblock)
 	recorder := &records{}
 	cfg := testConfig(t, server.server.URL, recorder)
 	cfg.ShadowTimeout = 10 * time.Second
@@ -257,7 +263,7 @@ func TestShadow_TheRequestDoesNotWait(t *testing.T) {
 	}
 	cancel()
 
-	close(release)
+	unblock()
 	closeClient(t, client)
 
 	outcomes := map[authz.Outcome]int{}
@@ -327,6 +333,9 @@ func TestShadow_APanicOfASkippedRecordStaysInside(t *testing.T) {
 		<-release
 		ok(w, r, body, n)
 	})
+	// Also from a cleanup: a failed assertion must not leave the server waiting.
+	unblock := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(unblock)
 	var skipped atomic.Int32
 	cfg := testConfig(t, server.server.URL, authz.RecorderFunc(func(context.Context, authz.Comparison) {
 		skipped.Add(1)
@@ -342,7 +351,7 @@ func TestShadow_APanicOfASkippedRecordStaysInside(t *testing.T) {
 		})
 	}
 	assert.Equal(t, int32(1), skipped.Load())
-	close(release)
+	unblock()
 	closeClient(t, client)
 }
 
@@ -357,6 +366,9 @@ func TestShadow_CloseDuringASkippedRecord(t *testing.T) {
 		<-answer
 		ok(w, r, body, n)
 	})
+	// Also from a cleanup: a failed assertion must not leave the server waiting.
+	unblock := sync.OnceFunc(func() { close(answer) })
+	t.Cleanup(unblock)
 
 	compared, writing, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var skipped atomic.Int32
@@ -390,7 +402,7 @@ func TestShadow_CloseDuringASkippedRecord(t *testing.T) {
 
 	// The comparison in the background ends, so that only the skipped record
 	// is left for Close to wait for.
-	close(answer)
+	unblock()
 	<-compared
 
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
@@ -497,6 +509,9 @@ func TestDecide_ARecordInTheRequestEndsWithIt(t *testing.T) {
 				<-free
 				ok(w, r, body, n)
 			})
+			// Also from a cleanup: a failed assertion must not leave the server waiting.
+			unblock := sync.OnceFunc(func() { close(free) })
+			t.Cleanup(unblock)
 			var seen error
 			recorder := authz.RecorderFunc(func(ctx context.Context, _ authz.Comparison) { seen = ctx.Err() })
 			cfg := testConfig(t, server.server.URL, recorder)
@@ -519,7 +534,7 @@ func TestDecide_ARecordInTheRequestEndsWithIt(t *testing.T) {
 			require.NoError(t, err)
 			require.ErrorIs(t, seen, context.Canceled)
 
-			close(free)
+			unblock()
 			closeClient(t, client)
 		})
 	}
@@ -583,6 +598,9 @@ func TestShadow_EveryCheckOfASkippedListIsRecorded(t *testing.T) {
 		<-release
 		ok(w, r, body, n)
 	})
+	// Also from a cleanup: a failed assertion must not leave the server waiting.
+	unblock := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(unblock)
 	recorder := &records{}
 	cfg := testConfig(t, server.server.URL, recorder)
 	cfg.ShadowTimeout = 10 * time.Second
@@ -601,7 +619,7 @@ func TestShadow_EveryCheckOfASkippedListIsRecorded(t *testing.T) {
 		assert.Equal(t, i%3 != 0, comparison.RuleAllowed, i)
 	}
 
-	close(release)
+	unblock()
 	closeClient(t, client)
 }
 
