@@ -23,7 +23,8 @@ const maxChecks = 100
 const tooManyChecks = "there are more than 100 checks"
 
 // credentialPart is the shortest part of a credential which a value of Connection
-// must not repeat. A shorter one would drop ordinary codes by chance.
+// must not repeat. A shorter one would drop ordinary codes by chance. An encoded
+// or changed credential is not recognised.
 const credentialPart = 8
 
 // maxIdleConnsPerHost is what a Client keeps open to Connection on the default
