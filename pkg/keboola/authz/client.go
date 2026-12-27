@@ -315,8 +315,13 @@ func newRequest(subject Subject, checks []Check) (checkRequest, error) {
 	}
 
 	for _, check := range checks {
-		if !check.BranchID.Valid() {
+		switch {
+		case check.Action == "":
+			return request, unavailable("a check names no action")
+		case !check.BranchID.Valid():
 			return request, unavailable("a branch id is not positive")
+		case check.StoredBranch && check.BranchID.IsZero():
+			return request, unavailable("a stored branch is not named")
 		}
 	}
 

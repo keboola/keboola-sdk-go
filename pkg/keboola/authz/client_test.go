@@ -660,3 +660,20 @@ func TestAsk_OnlyARefusalSaysNotEnforced(t *testing.T) {
 		assert.NotErrorIs(t, err, authz.ErrNotEnforced, status)
 	}
 }
+
+// A check without an action, or one which calls a branch stored while it names none, is not sent.
+func TestAsk_RefusesACheckWhichCannotBeAsked(t *testing.T) {
+	t.Parallel()
+
+	server := newConnection(t, answerAll(true, "allow"))
+	client := newClient(t, testConfig(t, server.server.URL, &records{}))
+
+	for name, check := range map[string]authz.Check{
+		"no action":               {},
+		"a stored branch of none": {Action: "vault:variable:list", StoredBranch: true},
+	} {
+		_, err := client.Ask(context.Background(), subject(), []authz.Check{check})
+		require.ErrorIs(t, err, authz.ErrUnavailable, name)
+	}
+	assert.Empty(t, server.received())
+}
