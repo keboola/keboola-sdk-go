@@ -372,11 +372,13 @@ func (c *Client) call(
 	case errors.As(err, new(*Error)):
 		return answer{}, err
 	case status == 0:
-		return answer{}, &Error{kind: ErrUnavailable, reason: "no answer", cause: err, transport: true}
+		cause := harmless(err, secrets)
+
+		return answer{}, &Error{kind: ErrUnavailable, reason: "no answer", cause: cause, transport: true}
 	case err != nil:
 		out := &Error{kind: ErrUnavailable, reason: "the answer cannot be read", Status: status}
 		if !errors.Is(err, errTooLarge) {
-			out.cause, out.transport = err, true
+			out.cause, out.transport = harmless(err, secrets), true
 		}
 
 		return answer{}, out
@@ -412,6 +414,17 @@ func (c *Client) call(
 	}
 
 	return answer{enforced: *response.Enforced, results: results}, nil
+}
+
+// harmless returns an error of the transport unless its text repeats a secret of
+// the question: it can quote an answer which cannot be read.
+func harmless(err error, secrets []string) error {
+	repeated := func(secret string) bool { return secret != "" && repeats(err.Error(), secret) }
+	if slices.ContainsFunc(secrets, repeated) {
+		return nil
+	}
+
+	return err
 }
 
 // keep returns a value of Connection which is safe to log, otherwise nothing:

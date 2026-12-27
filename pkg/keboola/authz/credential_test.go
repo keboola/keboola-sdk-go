@@ -160,3 +160,36 @@ func TestDecide_KeepsNoPartOfTheServiceIdentity(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, decision.DeniedBy)
 }
+
+// The transport quotes an answer which it cannot read. A cause which repeats a secret of the question is not kept.
+func TestDecide_ATransportErrorQuotesNoSecret(t *testing.T) {
+	t.Parallel()
+
+	for name, secret := range map[string]string{"of the user": userCredential, "of the service": serviceSecret} {
+		for shape, answer := range map[string]string{
+			"a header line without a colon": "HTTP/1.1 200 OK\r\n" + secret + "\r\n\r\n",
+			"an unreadable location": "HTTP/1.1 302 Found\r\nLocation: http://[" + secret +
+				"\r\nContent-Length: 0\r\n\r\n",
+		} {
+			t.Run(name+", "+shape, func(t *testing.T) {
+				t.Parallel()
+
+				server := newConnection(t, func(w http.ResponseWriter, _ *http.Request, _ []byte, _ int) {
+					conn, buffer, err := http.NewResponseController(w).Hijack()
+					if !assert.NoError(t, err) {
+						return
+					}
+					defer func() { _ = conn.Close() }()
+					_, _ = buffer.WriteString(answer)
+					_ = buffer.Flush()
+				})
+				client := newClient(t, testConfig(t, server.server.URL, &records{}))
+
+				_, err := client.Decide(context.Background(), question(enforced(), ruleMustNotRun(t)))
+				require.ErrorIs(t, err, authz.ErrUnavailable)
+				assert.NotContains(t, err.Error(), secret)
+				assert.Len(t, server.received(), 2, "it stays a failure of the transport, which is tried twice")
+			})
+		}
+	}
+}
