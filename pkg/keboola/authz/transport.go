@@ -18,9 +18,6 @@ const checkPath = "/manage/internal/authz/check"
 // by default, 100 results, is below 20 kB.
 const maxAnswerBytes = 1 << 20
 
-// userAgent is the one of the other calls of package management.
-var userAgent = management.NewConfiguration().UserAgent
-
 // Branch names a branch either by its id or as the default one.
 // The zero value names no branch and is left out of the request.
 type Branch struct {
@@ -130,7 +127,7 @@ func (c *Client) post(
 		request.Header.Set(name, value)
 		secrets = append(secrets, management.BearerValue(value))
 	}
-	request.Header.Set("User-Agent", userAgent)
+	request.Header.Set("User-Agent", c.userAgent)
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set(management.HeaderSubjectToken, "Bearer "+subject)

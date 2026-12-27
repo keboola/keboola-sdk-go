@@ -136,7 +136,7 @@ func TestShadow_EveryCheckWithoutAnAnswerIsRecorded(t *testing.T) {
 }
 
 // Not parallel: it takes the output of the standard logger.
-func TestShadow_NothingIsLoggedWithoutAPanic(t *testing.T) {
+func TestShadow_NothingIsLoggedWithoutAPanic(t *testing.T) { //nolint:paralleltest // takes the output of the standard logger
 	var out syncBuffer
 	previous := log.Writer()
 	log.SetOutput(&out)
@@ -520,7 +520,7 @@ func TestShadow_APanicOfTheCallIsRecordedAsNoAnswer(t *testing.T) {
 }
 
 // The logger is global, so this test does not run beside others.
-func TestShadow_APanicOfTheRecorderIsLogged(t *testing.T) {
+func TestShadow_APanicOfTheRecorderIsLogged(t *testing.T) { //nolint:paralleltest // takes the output of the standard logger
 	var out syncBuffer
 	previous := log.Writer()
 	log.SetOutput(&out)

@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -124,7 +124,7 @@ func (r *records) all() []authz.Comparison {
 func testConfig(t *testing.T, url string, recorder authz.Recorder) authz.Config {
 	t.Helper()
 
-	path := filepath.Join(t.TempDir(), "identity")
+	path := path.Join(t.TempDir(), "identity")
 	require.NoError(t, os.WriteFile(path, []byte(serviceSecret+"\n"), 0o600))
 
 	return authz.Config{

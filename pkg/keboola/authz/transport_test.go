@@ -47,7 +47,7 @@ func (f roundTripper) RoundTrip(req *http.Request) (*http.Response, error) { ret
 
 // A service may put a RoundTripper of its own in the place of the default
 // transport. Not parallel: it replaces a variable of net/http.
-func TestNewClient_UsesADefaultTransportOfTheService(t *testing.T) {
+func TestNewClient_UsesADefaultTransportOfTheService(t *testing.T) { //nolint:paralleltest // replaces a variable of net/http
 	server := newConnection(t, answerAll(true, "allow"))
 
 	original := http.DefaultTransport

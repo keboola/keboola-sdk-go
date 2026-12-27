@@ -4,7 +4,7 @@ import (
 	"context"
 	"net/http"
 	"os"
-	"path/filepath"
+	"path"
 	"testing"
 	"time"
 
@@ -17,15 +17,15 @@ import (
 func TestCall_AFailureOfTheIdentityIsNotRetried(t *testing.T) {
 	t.Parallel()
 
-	empty := filepath.Join(t.TempDir(), "empty")
+	empty := path.Join(t.TempDir(), "empty")
 	require.NoError(t, os.WriteFile(empty, nil, 0o600))
 
-	for name, path := range map[string]string{
-		"a directory": t.TempDir(), "missing": filepath.Join(t.TempDir(), "none"), "empty": empty,
+	for name, tokenPath := range map[string]string{
+		"a directory": t.TempDir(), "missing": path.Join(t.TempDir(), "none"), "empty": empty,
 	} {
 		client, err := NewClient(Config{
 			ConnectionURL:           "http://127.0.0.1:1",
-			ServiceAccountTokenPath: path,
+			ServiceAccountTokenPath: tokenPath,
 			HTTPClient:              &http.Client{},
 			Timeout:                 10 * time.Second,
 			ShadowTimeout:           time.Second,

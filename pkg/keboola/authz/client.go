@@ -78,9 +78,11 @@ type Config struct {
 
 // Client asks Connection. Build one per service and Close it on shutdown.
 type Client struct {
-	address       string
-	httpClient    *http.Client
-	identity      management.Auth
+	address    string
+	httpClient *http.Client
+	identity   management.Auth
+	// userAgent is the one of the other calls of package management.
+	userAgent     string
 	timeout       time.Duration
 	shadowTimeout time.Duration
 	recorder      Recorder
@@ -170,6 +172,7 @@ func NewClient(cfg Config) (*Client, error) {
 		address:       strings.TrimRight(cfg.ConnectionURL, "/") + checkPath,
 		httpClient:    httpClient,
 		identity:      management.NewKeboolaServiceAccountAuth(cfg.ServiceAccountTokenPath),
+		userAgent:     management.NewConfiguration().UserAgent,
 		timeout:       cfg.Timeout,
 		shadowTimeout: cfg.ShadowTimeout,
 		recorder:      cfg.Recorder,
