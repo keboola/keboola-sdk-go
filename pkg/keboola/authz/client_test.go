@@ -677,3 +677,21 @@ func TestAsk_RefusesACheckWhichCannotBeAsked(t *testing.T) {
 	}
 	assert.Empty(t, server.received())
 }
+
+// The path of the check is added to the address, so the address carries nothing which would take it in, and no user.
+func TestNewClient_RefusesAnAddressWithMore(t *testing.T) {
+	t.Parallel()
+
+	for _, address := range []string{
+		"https://user:s3cret@connection.example.com", "https://user@connection.example.com",
+		"https://@connection.example.com", "https://connection.example.com?a=b", "https://connection.example.com?",
+		"https://connection.example.com#part", "https://connection.example.com#",
+	} {
+		client, err := authz.NewClient(testConfig(t, address, &records{}))
+		require.Error(t, err, address)
+		assert.Nil(t, client, address)
+		assert.NotContains(t, err.Error(), "s3cret", address)
+	}
+
+	newClient(t, testConfig(t, "https://connection.example.com/base/", &records{}))
+}

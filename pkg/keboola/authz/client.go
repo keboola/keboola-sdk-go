@@ -52,7 +52,7 @@ var remoteValue = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
 // Config of a Client. Every field without a note is required.
 type Config struct {
 	// ConnectionURL is the address of Connection, for example the internal one
-	// of the stack.
+	// of the stack, without a user, a query or a fragment.
 	ConnectionURL string
 	// ServiceAccountTokenPath is the projected Kubernetes ServiceAccount token
 	// of the service. Empty means management.DefaultServiceAccountTokenPath.
@@ -116,6 +116,13 @@ func NewClient(cfg Config) (*Client, error) {
 	connectionURL, err := url.Parse(cfg.ConnectionURL)
 	if err != nil || (connectionURL.Scheme != "http" && connectionURL.Scheme != "https") || connectionURL.Host == "" {
 		return nil, errors.New("authz: ConnectionURL must be an http or https address")
+	}
+	// The path of the check is added at the end, which a query or a fragment would
+	// take in, and a user would be sent as an Authorization header. An empty
+	// fragment leaves no trace in the parsed address.
+	if connectionURL.User != nil || connectionURL.RawQuery != "" || connectionURL.ForceQuery ||
+		strings.Contains(cfg.ConnectionURL, "#") {
+		return nil, errors.New("authz: ConnectionURL must have no user, query or fragment")
 	}
 	if cfg.Timeout <= 0 {
 		return nil, errors.New("authz: Timeout must be positive")
