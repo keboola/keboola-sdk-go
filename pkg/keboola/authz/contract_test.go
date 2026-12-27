@@ -68,6 +68,7 @@ func TestContract(t *testing.T) {
 		{"shadow, connection allows", on, shadow, compared(allow), false, false, rule, nil, 1, authz.OutcomeDifference},
 		{"shadow, enforced allow", on, shadow, allow, true, true, rule, nil, 1, authz.OutcomeEnforcedInShadow},
 		{"shadow, enforced deny", on, shadow, deny, false, false, rule, nil, 1, authz.OutcomeEnforcedInShadow},
+		{"shadow, enforced deny, rule allows", on, shadow, deny, true, true, rule, nil, 1, authz.OutcomeEnforcedInShadow},
 		{"shadow, outsider, rule allows", on, shadow, outsider, true, true, rule, nil, 1, authz.OutcomeDifference},
 		{"shadow, outsider, rule refuses", on, shadow, outsider, false, false, rule, nil, 1, ""},
 		{"shadow, 503", on, shadow, reply{status: 503}, true, true, rule, nil, 1, authz.OutcomeNoAnswer},
