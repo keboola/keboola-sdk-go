@@ -170,6 +170,7 @@ func TestDecide_ATransportErrorQuotesNoSecret(t *testing.T) {
 			"a header line without a colon": "HTTP/1.1 200 OK\r\n" + secret + "\r\n\r\n",
 			"an unreadable location": "HTTP/1.1 302 Found\r\nLocation: http://[" + secret +
 				"\r\nContent-Length: 0\r\n\r\n",
+			"an unreadable trailer": "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n" + secret + "\r\n\r\n",
 		} {
 			t.Run(name+", "+shape, func(t *testing.T) {
 				t.Parallel()

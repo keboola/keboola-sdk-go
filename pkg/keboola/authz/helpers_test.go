@@ -23,7 +23,7 @@ import (
 
 const (
 	userCredential = "sentinel-user-credential"
-	serviceSecret  = "sentinel-service-identity"
+	serviceSecret  = "projected-identity-of-the-pod"
 )
 
 type receivedCall struct {
