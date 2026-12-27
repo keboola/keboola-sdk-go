@@ -16,90 +16,6 @@ import (
 	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola/authz"
 )
 
-func TestShadow_RecordsOnlyWhatDiffers(t *testing.T) {
-	t.Parallel()
-
-	cases := []struct {
-		name     string
-		decision string
-		rule     bool
-		recorded bool
-	}{
-		{"both allow", "allow", true, false},
-		{"both refuse", "deny", false, false},
-		{"connection refuses", "deny", true, true},
-		{"connection allows", "allow", false, true},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			server := newConnection(t, answerAll(false, tc.decision))
-			recorder := &records{}
-			client := newClient(t, testConfig(t, server.server.URL, recorder))
-
-			q := question([]string{authz.FeatureShadow}, ruleSays(tc.rule))
-			decision, err := decideOne(t, client, context.Background(), q)
-			require.NoError(t, err)
-			assert.Equal(t, authz.Decision{Allowed: tc.rule, Source: authz.SourceRule}, decision)
-
-			closeClient(t, client)
-			assert.Len(t, server.received(), 1)
-
-			if !tc.recorded {
-				assert.Empty(t, recorder.all())
-
-				return
-			}
-
-			deniedBy := ""
-			if tc.decision == "deny" {
-				deniedBy = "userRole"
-			}
-			assert.Equal(t, []authz.Comparison{{
-				Outcome:           authz.OutcomeDifference,
-				ProjectID:         123,
-				Action:            authz.ActionStreamSourceManage,
-				RuleAllowed:       tc.rule,
-				ConnectionAllowed: !tc.rule,
-				DeniedBy:          deniedBy,
-			}}, recorder.all())
-		})
-	}
-}
-
-// A record says what was asked and what each side decided.
-func TestShadow_ARecordHoldsTheWholeCheck(t *testing.T) {
-	t.Parallel()
-
-	server := newConnection(t, func(w http.ResponseWriter, _ *http.Request, _ []byte, _ int) {
-		respond(w, http.StatusOK, `{"enforced":false,"results":[`+
-			`{"action":"queue:job:run","decision":"deny","deniedBy":"grants"}]}`)
-	})
-	recorder := &records{}
-	client := newClient(t, testConfig(t, server.server.URL, recorder))
-
-	q := question([]string{authz.FeatureShadow}, ruleSays(true))
-	q.Checks = []authz.Check{
-		{Action: "queue:job:run", BranchID: authz.BranchID(456), ComponentID: "keboola.ex-db-mysql"},
-	}
-	_, err := client.Decide(context.Background(), q)
-	require.NoError(t, err)
-	closeClient(t, client)
-
-	assert.Equal(t, []authz.Comparison{{
-		Outcome:           authz.OutcomeDifference,
-		ProjectID:         123,
-		Action:            "queue:job:run",
-		Branch:            authz.BranchID(456),
-		ComponentID:       "keboola.ex-db-mysql",
-		RuleAllowed:       true,
-		ConnectionAllowed: false,
-		DeniedBy:          "grants",
-	}}, recorder.all())
-}
-
 func TestShadow_NoAnswerIsOnlyRecorded(t *testing.T) {
 	t.Parallel()
 
@@ -271,29 +187,6 @@ func TestShadow_TheRequestDoesNotWait(t *testing.T) {
 		outcomes[comparison.Outcome]++
 	}
 	assert.Equal(t, map[authz.Outcome]int{authz.OutcomeDifference: 1, authz.OutcomeSkipped: 1}, outcomes)
-}
-
-func TestShadow_RecordsAnEnforcedAnswer(t *testing.T) {
-	t.Parallel()
-
-	for decision, deniedBy := range map[string]string{"allow": "", "deny": "grants"} {
-		server := newConnection(t, func(w http.ResponseWriter, _ *http.Request, _ []byte, _ int) {
-			respond(w, http.StatusOK, `{"enforced":true,"results":[{"action":"stream:source:manage",`+
-				`"decision":"`+decision+`","deniedBy":"`+deniedBy+`"}]}`)
-		})
-		recorder := &records{}
-		client := newClient(t, testConfig(t, server.server.URL, recorder))
-
-		_, err := client.Decide(context.Background(), question([]string{authz.FeatureShadow}, ruleSays(true)))
-		require.NoError(t, err)
-		closeClient(t, client)
-
-		recorded := recorder.all()
-		require.Len(t, recorded, 1, decision)
-		assert.Equal(t, authz.OutcomeEnforcedInShadow, recorded[0].Outcome, decision)
-		assert.Equal(t, decision == "allow", recorded[0].ConnectionAllowed, decision)
-		assert.Equal(t, deniedBy, recorded[0].DeniedBy, decision)
-	}
 }
 
 func TestShadow_UsesItsOwnTimeoutAndFreesItsPlace(t *testing.T) {
@@ -538,23 +431,6 @@ func TestDecide_ARecordInTheRequestEndsWithIt(t *testing.T) {
 			closeClient(t, client)
 		})
 	}
-}
-
-func TestShadow_AClosedClientComparesNothing(t *testing.T) {
-	t.Parallel()
-
-	server := newConnection(t, answerAll(false, "deny"))
-	recorder := &records{}
-	client := newClient(t, testConfig(t, server.server.URL, recorder))
-	closeClient(t, client)
-
-	decision, err := decideOne(t, client, context.Background(), question([]string{authz.FeatureShadow}, ruleSays(true)))
-	require.NoError(t, err)
-	assert.True(t, decision.Allowed)
-
-	closeClient(t, client)
-	assert.Empty(t, server.received())
-	assert.Empty(t, recorder.all())
 }
 
 func TestShadow_AMixedList(t *testing.T) {

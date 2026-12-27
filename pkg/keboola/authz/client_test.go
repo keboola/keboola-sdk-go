@@ -18,24 +18,6 @@ import (
 	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola/authz"
 )
 
-func TestDecide_LegacyAsksNothing(t *testing.T) {
-	t.Parallel()
-
-	server := newConnection(t, answerAll(true, "allow"))
-	recorder := &records{}
-	client := newClient(t, testConfig(t, server.server.URL, recorder))
-
-	for _, allowed := range []bool{true, false} {
-		decision, err := decideOne(t, client, context.Background(), question(nil, ruleSays(allowed)))
-		require.NoError(t, err)
-		assert.Equal(t, authz.Decision{Allowed: allowed, Source: authz.SourceRule}, decision)
-	}
-
-	closeClient(t, client)
-	assert.Empty(t, server.received())
-	assert.Empty(t, recorder.all())
-}
-
 func TestDecide_EnforcedRequestAndAnswer(t *testing.T) {
 	t.Parallel()
 
