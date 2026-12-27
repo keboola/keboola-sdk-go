@@ -130,3 +130,33 @@ func TestDecide_KeepsNoShortCredential(t *testing.T) {
 	assert.Empty(t, checkErr.Code)
 	assert.Equal(t, "exception-1", checkErr.ExceptionID)
 }
+
+// A value which repeats the identity of the service, which is sent with the question, is dropped as one of the
+// credential of the user is.
+func TestDecide_KeepsNoPartOfTheServiceIdentity(t *testing.T) {
+	t.Parallel()
+
+	echo := serviceSecret[len(serviceSecret)-12:]
+	server := newConnection(t, func(w http.ResponseWriter, _ *http.Request, _ []byte, n int) {
+		if n == 1 {
+			respond(w, http.StatusBadRequest, `{"code":"`+echo+`","exceptionId":"`+echo+`"}`)
+
+			return
+		}
+		respond(w, http.StatusOK, `{"enforced":true,"results":[
+			{"action":"stream:source:manage","decision":"deny","deniedBy":"`+echo+`"}]}`)
+	})
+	client := newClient(t, testConfig(t, server.server.URL, &records{}))
+	q := question(enforced(), ruleMustNotRun(t))
+
+	_, err := client.Decide(context.Background(), q)
+	var checkErr *authz.Error
+	require.ErrorAs(t, err, &checkErr)
+	assert.Empty(t, checkErr.Code)
+	assert.Empty(t, checkErr.ExceptionID)
+	assert.NotContains(t, err.Error(), echo)
+
+	decision, err := decideOne(t, client, context.Background(), q)
+	require.NoError(t, err)
+	assert.Empty(t, decision.DeniedBy)
+}

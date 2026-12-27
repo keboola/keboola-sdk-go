@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -354,7 +355,7 @@ func (c *Client) call(
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	status, body, err := c.post(ctx, credential, request)
+	status, body, secrets, err := c.post(ctx, credential, request)
 	switch {
 	case errors.As(err, new(*Error)):
 		return answer{}, err
@@ -368,7 +369,7 @@ func (c *Client) call(
 
 		return answer{}, out
 	case status != http.StatusOK:
-		return answer{}, statusError(status, body, credential)
+		return answer{}, statusError(status, body, secrets)
 	}
 
 	// The message of a decoding error can quote the body, so it is not kept.
@@ -389,7 +390,7 @@ func (c *Client) call(
 
 		results[i] = Result{Action: request.Checks[i].Action, Allowed: result.Decision == decisionAllow}
 		if !results[i].Allowed {
-			results[i].DeniedBy = keep(result.DeniedBy, credential)
+			results[i].DeniedBy = keep(result.DeniedBy, secrets)
 			// The one reason which decides is compared as sent: a very short
 			// credential can be a part of it, and keep would drop it then.
 			if result.DeniedBy == DeniedByUserRole {
@@ -401,10 +402,11 @@ func (c *Client) call(
 	return answer{enforced: *response.Enforced, results: results}, nil
 }
 
-// keep returns a value of Connection which is safe to log, otherwise nothing.
-func keep(value string, credential Credential) string {
-	secret := management.BearerValue(credential.reveal())
-	if !remoteValue.MatchString(value) || (secret != "" && repeats(value, secret)) {
+// keep returns a value of Connection which is safe to log, otherwise nothing:
+// one which repeats none of the secrets the question was sent with.
+func keep(value string, secrets []string) string {
+	repeated := func(secret string) bool { return secret != "" && repeats(value, secret) }
+	if !remoteValue.MatchString(value) || slices.ContainsFunc(secrets, repeated) {
 		return ""
 	}
 
@@ -429,7 +431,7 @@ func repeats(value, secret string) bool {
 }
 
 // statusError maps an answer which is not HTTP 200 by its status and code.
-func statusError(status int, answer []byte, credential Credential) *Error {
+func statusError(status int, answer []byte, secrets []string) *Error {
 	out := &Error{kind: ErrUnavailable, Status: status}
 
 	var body struct {
@@ -437,7 +439,7 @@ func statusError(status int, answer []byte, credential Credential) *Error {
 		ExceptionID string `json:"exceptionId"`
 	}
 	if json.Unmarshal(answer, &body) == nil {
-		out.Code, out.ExceptionID = keep(body.Code, credential), keep(body.ExceptionID, credential)
+		out.Code, out.ExceptionID = keep(body.Code, secrets), keep(body.ExceptionID, secrets)
 		// The codes which decide are compared as sent: a very short
 		// credential can be a part of one, and keep would drop it then.
 		if body.Code == codeSubjectInvalid || body.Code == codeProjectNotEnforced {

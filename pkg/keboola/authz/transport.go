@@ -107,40 +107,46 @@ type checkResponse struct {
 }
 
 // post sends one question. The status is 0 where there was no answer. An *Error
-// is a failure of this process, any other error one of the transport.
-func (c *Client) post(ctx context.Context, credential Credential, question checkRequest) (int, []byte, error) {
+// is a failure of this process, any other error one of the transport. The secrets
+// are the ones the question was sent with.
+func (c *Client) post(
+	ctx context.Context, credential Credential, question checkRequest,
+) (status int, answer []byte, secrets []string, err error) {
 	identity, err := c.identity.AuthHeaders()
 	if err != nil {
-		return 0, nil, &Error{kind: ErrUnavailable, reason: "the identity of the service cannot be read", cause: err}
+		return 0, nil, nil, &Error{kind: ErrUnavailable, reason: "the identity of the service cannot be read", cause: err}
 	}
 	payload, err := json.Marshal(question)
 	if err != nil {
-		return 0, nil, unavailable("the question cannot be written")
+		return 0, nil, nil, unavailable("the question cannot be written")
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.address, bytes.NewReader(payload))
 	if err != nil {
-		return 0, nil, unavailable("the question cannot be sent")
+		return 0, nil, nil, unavailable("the question cannot be sent")
 	}
+	subject := management.BearerValue(credential.reveal())
+	secrets = []string{subject}
 	for name, value := range identity {
 		request.Header.Set(name, value)
+		secrets = append(secrets, management.BearerValue(value))
 	}
 	request.Header.Set("User-Agent", userAgent)
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "application/json")
-	request.Header.Set(management.HeaderSubjectToken, "Bearer "+management.BearerValue(credential.reveal()))
+	request.Header.Set(management.HeaderSubjectToken, "Bearer "+subject)
 
 	response, err := c.httpClient.Do(request)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, secrets, err
 	}
 	defer func() { _ = response.Body.Close() }()
 
 	body, err := io.ReadAll(io.LimitReader(response.Body, maxAnswerBytes+1))
 	if err == nil && len(body) > maxAnswerBytes {
-		return response.StatusCode, nil, errTooLarge
+		return response.StatusCode, nil, secrets, errTooLarge
 	}
 
-	return response.StatusCode, body, err
+	return response.StatusCode, body, secrets, err
 }
 
 var errTooLarge = errors.New("the answer is too large")
