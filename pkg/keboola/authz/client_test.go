@@ -644,3 +644,19 @@ func TestAsk_ABranchIDWhichIsNoneIsRefused(t *testing.T) {
 	}
 	assert.Empty(t, server.received())
 }
+
+// Only a refusal of Connection says that a project does not enforce the check: any other status is no answer.
+func TestAsk_OnlyARefusalSaysNotEnforced(t *testing.T) {
+	t.Parallel()
+
+	for _, status := range []int{201, 202, 301, 302, 307} {
+		server := newConnection(t, func(w http.ResponseWriter, _ *http.Request, _ []byte, _ int) {
+			respond(w, status, `{"code":"authz.projectNotEnforced"}`)
+		})
+		client := newClient(t, testConfig(t, server.server.URL, &records{}))
+
+		_, err := client.Ask(context.Background(), subject(), []authz.Check{{Action: authz.ActionStreamSourceManage}})
+		require.ErrorIs(t, err, authz.ErrUnavailable, status)
+		assert.NotErrorIs(t, err, authz.ErrNotEnforced, status)
+	}
+}

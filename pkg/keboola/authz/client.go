@@ -450,8 +450,10 @@ func statusError(status int, answer []byte, secrets []string) *Error {
 	if status == http.StatusUnauthorized && out.Code == codeSubjectInvalid {
 		out.kind = ErrSubjectInvalid
 	}
-	// A failure of the server is an outage, whatever code it carries.
-	out.notEnforced = status < http.StatusInternalServerError && out.Code == codeProjectNotEnforced
+	// Only a refusal says it: a failure of the server is an outage, and a success
+	// or a redirect with this code is no answer either, whatever code it carries.
+	refused := status >= http.StatusBadRequest && status < http.StatusInternalServerError
+	out.notEnforced = refused && out.Code == codeProjectNotEnforced
 
 	return out
 }
