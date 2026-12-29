@@ -27,6 +27,11 @@ const tooManyChecks = "there are more than 100 checks"
 // or changed credential is not recognised.
 const credentialPart = 8
 
+// maxCauseText is the longest text of a transport error which is searched for a
+// credential and kept. It can quote a header of megabytes, and the search takes
+// time with every byte of it.
+const maxCauseText = 4 << 10
+
 // maxIdleConnsPerHost is what a Client keeps open to Connection on the default
 // transport, which keeps two and would open the others again and again.
 const maxIdleConnsPerHost = 32
@@ -373,7 +378,9 @@ func (c *Client) call(
 
 	status, body, secrets, err := c.post(ctx, credential, request)
 	switch {
-	case errors.As(err, new(*Error)):
+	// Nothing was sent, so this is a failure of this process. The type of the
+	// error does not say that, a transport may return an *Error too.
+	case secrets == nil:
 		return answer{}, err
 	case status == 0:
 		cause := harmless(err, secrets)
@@ -420,15 +427,28 @@ func (c *Client) call(
 	return answer{enforced: *response.Enforced, results: results}, nil
 }
 
-// harmless returns an error of the transport unless its text repeats a secret of
-// the question: it can quote an answer which cannot be read.
+// harmless returns an error of the transport, nil included, unless its text is
+// longer than maxCauseText or repeats a secret of the question: it can quote an
+// answer which cannot be read. Of a dropped error stays the error of the context
+// which it matches, so that a caller can still test for it.
 func harmless(err error, secrets []string) error {
-	repeated := func(secret string) bool { return secret != "" && repeats(err.Error(), secret) }
-	if slices.ContainsFunc(secrets, repeated) {
+	if err == nil {
 		return nil
 	}
 
-	return err
+	text := err.Error()
+	repeated := func(secret string) bool { return secret != "" && repeats(text, secret) }
+	if len(text) <= maxCauseText && !slices.ContainsFunc(secrets, repeated) {
+		return err
+	}
+
+	for _, contextError := range []error{context.Canceled, context.DeadlineExceeded} {
+		if errors.Is(err, contextError) {
+			return contextError
+		}
+	}
+
+	return nil
 }
 
 // keep returns a value of Connection which is safe to log, otherwise nothing:

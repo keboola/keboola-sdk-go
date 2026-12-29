@@ -103,9 +103,10 @@ type checkResponse struct {
 	} `json:"results"`
 }
 
-// post sends one question. The status is 0 where there was no answer. An *Error
-// is a failure of this process, any other error one of the transport. The secrets
-// are the ones the question was sent with.
+// post sends one question. The status is 0 where there was no answer, which a
+// RoundTripper of a service may also give without an error. The secrets are the
+// ones the question was sent with. Without them it was not sent, and the error
+// is an *Error of this process.
 func (c *Client) post(
 	ctx context.Context, credential Credential, question checkRequest,
 ) (status int, answer []byte, secrets []string, err error) {
