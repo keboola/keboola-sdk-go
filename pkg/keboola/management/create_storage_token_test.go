@@ -1,7 +1,6 @@
 package management
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -32,7 +31,7 @@ func TestCreateStorageToken_CanManageDevBranches(t *testing.T) {
 	request.SetCanManageDevBranches(true)
 
 	result, httpResponse, err := newAuthBridgeTestClient(t, server, nil).ProjectsAPI.
-		CreateStorageToken(context.Background(), "123").
+		CreateStorageToken(t.Context(), "123").
 		CreateStorageTokenRequest(*request).
 		Execute()
 
