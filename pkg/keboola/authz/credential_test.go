@@ -168,8 +168,10 @@ func TestDecide_ATransportErrorQuotesNoSecret(t *testing.T) {
 	for name, secret := range map[string]string{"of the user": userCredential, "of the service": serviceSecret} {
 		for shape, answer := range map[string]string{
 			"a header line without a colon": "HTTP/1.1 200 OK\r\n" + secret + "\r\n\r\n",
+			// The answer is complete, so without "Connection: close" the second attempt can
+			// take the connection which the server is closing and never reach the server.
 			"an unreadable location": "HTTP/1.1 302 Found\r\nLocation: http://[" + secret +
-				"\r\nContent-Length: 0\r\n\r\n",
+				"\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
 			"an unreadable trailer": "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n" + secret + "\r\n\r\n",
 		} {
 			t.Run(name+", "+shape, func(t *testing.T) {
