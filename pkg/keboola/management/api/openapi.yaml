@@ -7551,6 +7551,10 @@ components:
           description: Allows permanently remove deleted configurations.
           example: true
           type: boolean
+        canManageDevBranches:
+          description: Token can create and delete development branches
+          example: true
+          type: boolean
         expiresIn:
           description: Token lifetime
           example: 60
@@ -7601,6 +7605,8 @@ components:
         canReadAllFileUploads:
           type: boolean
         canPurgeTrash:
+          type: boolean
+        canManageDevBranches:
           type: boolean
         expires:
           nullable: true
