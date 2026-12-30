@@ -15,12 +15,6 @@ import (
 	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola/authz"
 )
 
-type roundTripperFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) {
-	return f(r)
-}
-
 // countedError says how often its text was asked for.
 type countedError struct {
 	text  string
@@ -38,7 +32,7 @@ func (e countedError) Unwrap() error {
 	return e.cause
 }
 
-func transportClient(t *testing.T, timeout time.Duration, transport roundTripperFunc) *authz.Client {
+func transportClient(t *testing.T, timeout time.Duration, transport roundTripper) *authz.Client {
 	t.Helper()
 
 	cfg := testConfig(t, "http://connection.local", &records{})
@@ -63,7 +57,7 @@ func TestAsk_AShortCredentialKeepsTheContextError(t *testing.T) {
 
 	// Each is a part of `Post "http://connection.local/manage/internal/authz/check": context ...`.
 	for _, credential := range []string{"a", "authz", "context", "internal/authz"} {
-		blocked := func(cancel context.CancelFunc) roundTripperFunc {
+		blocked := func(cancel context.CancelFunc) roundTripper {
 			return func(r *http.Request) (*http.Response, error) {
 				cancel()
 				<-r.Context().Done()
