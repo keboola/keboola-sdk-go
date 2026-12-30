@@ -97,7 +97,37 @@ func TestAsk_AnAnswerWithoutAStatusIsNoAnswer(t *testing.T) {
 	assert.EqualValues(t, 2, calls.Load())
 }
 
-// The text of a transport error can quote a header of megabytes. Such a text is not searched and not kept.
+// A transport error is kept while its whole text, with what the client puts in front of it, has up to 4 KiB.
+func TestAsk_ATransportErrorTextIsKeptUpTo4KiB(t *testing.T) {
+	t.Parallel()
+
+	const prefix = `Post "http://connection.local/manage/internal/authz/check": `
+	for name, size := range map[string]struct {
+		length int
+		kept   bool
+	}{
+		"at the limit":    {length: 4 << 10, kept: true},
+		"above the limit": {length: 4<<10 + 1, kept: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var asked atomic.Int32
+			text := strings.Repeat("x", size.length-len(prefix))
+			client := transportClient(t, time.Minute, func(*http.Request) (*http.Response, error) {
+				return nil, countedError{text: text, cause: context.DeadlineExceeded, asked: &asked}
+			})
+
+			err := askWith(context.Background(), client, userCredential)
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			var counted countedError
+			assert.Equal(t, size.kept, errors.As(err, &counted))
+			assert.Equal(t, size.kept, strings.Contains(err.Error(), prefix+text))
+		})
+	}
+}
+
+// The text of a transport error can quote a header of megabytes. Such a text is not kept.
 func TestAsk_ALongTransportErrorIsNotKept(t *testing.T) {
 	t.Parallel()
 
