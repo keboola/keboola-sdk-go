@@ -9,6 +9,7 @@ Name | Type | Description | Notes
 **CanManageTokens** | Pointer to **bool** | deprecated &amp; will be ignored - Token has permission to create tokens in project | [optional] 
 **CanReadAllFileUploads** | Pointer to **bool** | Token has full permissions to files staging | [optional] 
 **CanPurgeTrash** | Pointer to **bool** | Allows permanently remove deleted configurations. | [optional] 
+**CanManageDevBranches** | Pointer to **bool** | Token can create and delete development branches | [optional] 
 **ExpiresIn** | Pointer to **float32** | Token lifetime | [optional] 
 **BucketPermissions** | Pointer to [**CreateStorageTokenRequestBucketPermissions**](CreateStorageTokenRequestBucketPermissions.md) |  | [optional] 
 **ComponentAccess** | Pointer to **string** | Grants access for component configurations. Allowed values are [valid component IDs](https://components.keboola.com/components). | [optional] 
@@ -151,6 +152,31 @@ SetCanPurgeTrash sets CanPurgeTrash field to given value.
 `func (o *CreateStorageTokenRequest) HasCanPurgeTrash() bool`
 
 HasCanPurgeTrash returns a boolean if a field has been set.
+
+### GetCanManageDevBranches
+
+`func (o *CreateStorageTokenRequest) GetCanManageDevBranches() bool`
+
+GetCanManageDevBranches returns the CanManageDevBranches field if non-nil, zero value otherwise.
+
+### GetCanManageDevBranchesOk
+
+`func (o *CreateStorageTokenRequest) GetCanManageDevBranchesOk() (*bool, bool)`
+
+GetCanManageDevBranchesOk returns a tuple with the CanManageDevBranches field if it's non-nil, zero value otherwise
+and a boolean to check if the value has been set.
+
+### SetCanManageDevBranches
+
+`func (o *CreateStorageTokenRequest) SetCanManageDevBranches(v bool)`
+
+SetCanManageDevBranches sets CanManageDevBranches field to given value.
+
+### HasCanManageDevBranches
+
+`func (o *CreateStorageTokenRequest) HasCanManageDevBranches() bool`
+
+HasCanManageDevBranches returns a boolean if a field has been set.
 
 ### GetExpiresIn
 

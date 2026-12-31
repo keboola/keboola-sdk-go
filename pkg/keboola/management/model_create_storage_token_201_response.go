@@ -29,6 +29,7 @@ type CreateStorageToken201Response struct {
 	CanManageTokens *bool `json:"canManageTokens,omitempty"`
 	CanReadAllFileUploads *bool `json:"canReadAllFileUploads,omitempty"`
 	CanPurgeTrash *bool `json:"canPurgeTrash,omitempty"`
+	CanManageDevBranches *bool `json:"canManageDevBranches,omitempty"`
 	Expires interface{} `json:"expires,omitempty"`
 	IsExpired *bool `json:"isExpired,omitempty"`
 	IsDisabled *bool `json:"isDisabled,omitempty"`
@@ -373,6 +374,38 @@ func (o *CreateStorageToken201Response) SetCanPurgeTrash(v bool) {
 	o.CanPurgeTrash = &v
 }
 
+// GetCanManageDevBranches returns the CanManageDevBranches field value if set, zero value otherwise.
+func (o *CreateStorageToken201Response) GetCanManageDevBranches() bool {
+	if o == nil || IsNil(o.CanManageDevBranches) {
+		var ret bool
+		return ret
+	}
+	return *o.CanManageDevBranches
+}
+
+// GetCanManageDevBranchesOk returns a tuple with the CanManageDevBranches field value if set, nil otherwise
+// and a boolean to check if the value has been set.
+func (o *CreateStorageToken201Response) GetCanManageDevBranchesOk() (*bool, bool) {
+	if o == nil || IsNil(o.CanManageDevBranches) {
+		return nil, false
+	}
+	return o.CanManageDevBranches, true
+}
+
+// HasCanManageDevBranches returns a boolean if a field has been set.
+func (o *CreateStorageToken201Response) HasCanManageDevBranches() bool {
+	if o != nil && !IsNil(o.CanManageDevBranches) {
+		return true
+	}
+
+	return false
+}
+
+// SetCanManageDevBranches gets a reference to the given bool and assigns it to the CanManageDevBranches field.
+func (o *CreateStorageToken201Response) SetCanManageDevBranches(v bool) {
+	o.CanManageDevBranches = &v
+}
+
 // GetExpires returns the Expires field value if set, zero value otherwise (both if not set or set to explicit null).
 func (o *CreateStorageToken201Response) GetExpires() interface{} {
 	if o == nil {
@@ -573,6 +606,9 @@ func (o CreateStorageToken201Response) ToMap() (map[string]interface{}, error) {
 	}
 	if !IsNil(o.CanPurgeTrash) {
 		toSerialize["canPurgeTrash"] = o.CanPurgeTrash
+	}
+	if !IsNil(o.CanManageDevBranches) {
+		toSerialize["canManageDevBranches"] = o.CanManageDevBranches
 	}
 	if o.Expires != nil {
 		toSerialize["expires"] = o.Expires

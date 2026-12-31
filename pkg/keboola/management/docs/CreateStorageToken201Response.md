@@ -14,6 +14,7 @@ Name | Type | Description | Notes
 **CanManageTokens** | Pointer to **bool** |  | [optional] 
 **CanReadAllFileUploads** | Pointer to **bool** |  | [optional] 
 **CanPurgeTrash** | Pointer to **bool** |  | [optional] 
+**CanManageDevBranches** | Pointer to **bool** |  | [optional] 
 **Expires** | Pointer to **interface{}** |  | [optional] 
 **IsExpired** | Pointer to **bool** |  | [optional] 
 **IsDisabled** | Pointer to **bool** |  | [optional] 
@@ -288,6 +289,31 @@ SetCanPurgeTrash sets CanPurgeTrash field to given value.
 `func (o *CreateStorageToken201Response) HasCanPurgeTrash() bool`
 
 HasCanPurgeTrash returns a boolean if a field has been set.
+
+### GetCanManageDevBranches
+
+`func (o *CreateStorageToken201Response) GetCanManageDevBranches() bool`
+
+GetCanManageDevBranches returns the CanManageDevBranches field if non-nil, zero value otherwise.
+
+### GetCanManageDevBranchesOk
+
+`func (o *CreateStorageToken201Response) GetCanManageDevBranchesOk() (*bool, bool)`
+
+GetCanManageDevBranchesOk returns a tuple with the CanManageDevBranches field if it's non-nil, zero value otherwise
+and a boolean to check if the value has been set.
+
+### SetCanManageDevBranches
+
+`func (o *CreateStorageToken201Response) SetCanManageDevBranches(v bool)`
+
+SetCanManageDevBranches sets CanManageDevBranches field to given value.
+
+### HasCanManageDevBranches
+
+`func (o *CreateStorageToken201Response) HasCanManageDevBranches() bool`
+
+HasCanManageDevBranches returns a boolean if a field has been set.
 
 ### GetExpires
 
