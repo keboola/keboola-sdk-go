@@ -13,30 +13,47 @@ import (
 func TestCreateStorageToken_CanManageDevBranches(t *testing.T) {
 	t.Parallel()
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, http.MethodPost, r.Method)
-		assert.Equal(t, "/manage/projects/123/tokens", r.URL.Path)
+	enabled, disabled := true, false
+	cases := []struct {
+		name      string
+		requested *bool
+		sent      map[string]any
+	}{
+		{name: "unset", requested: nil, sent: map[string]any{"description": "branches"}},
+		{name: "disabled", requested: &disabled, sent: map[string]any{"description": "branches", "canManageDevBranches": false}},
+		{name: "enabled", requested: &enabled, sent: map[string]any{"description": "branches", "canManageDevBranches": true}},
+	}
 
-		var body map[string]any
-		assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
-		assert.Equal(t, true, body["canManageDevBranches"])
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusCreated)
-		_, _ = w.Write([]byte(`{"id": "456", "token": "new-token", "canManageDevBranches": true}`))
-	}))
-	defer server.Close()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, http.MethodPost, r.Method)
+				assert.Equal(t, "/manage/projects/123/tokens", r.URL.Path)
 
-	request := NewCreateStorageTokenRequest("branches")
-	request.SetCanManageDevBranches(true)
+				var body map[string]any
+				assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+				assert.Equal(t, tc.sent, body)
 
-	result, httpResponse, err := newAuthBridgeTestClient(t, server, nil).ProjectsAPI.
-		CreateStorageToken(t.Context(), "123").
-		CreateStorageTokenRequest(*request).
-		Execute()
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusCreated)
+				_, _ = w.Write([]byte(`{"id": "456", "token": "new-token", "canManageDevBranches": true}`))
+			}))
+			defer server.Close()
 
-	require.NoError(t, err)
-	defer func() { _ = httpResponse.Body.Close() }()
-	require.NotNil(t, result.CanManageDevBranches)
-	assert.True(t, *result.CanManageDevBranches)
+			request := NewCreateStorageTokenRequest("branches")
+			request.CanManageDevBranches = tc.requested
+
+			result, httpResponse, err := newAuthBridgeTestClient(t, server, nil).ProjectsAPI.
+				CreateStorageToken(t.Context(), "123").
+				CreateStorageTokenRequest(*request).
+				Execute()
+
+			require.NoError(t, err)
+			defer func() { _ = httpResponse.Body.Close() }()
+			require.NotNil(t, result.CanManageDevBranches)
+			assert.True(t, *result.CanManageDevBranches)
+		})
+	}
 }
