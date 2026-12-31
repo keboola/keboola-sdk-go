@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -110,6 +111,10 @@ func newClient(host string, cfg apiConfig) client.Client {
 
 	// Set host
 	c = c.WithBaseURL(host)
+
+	if cfg.projectID != 0 {
+		c = c.WithHeader(client.ProjectIDHeader, strconv.Itoa(cfg.projectID))
+	}
 
 	// Enable telemetry
 	if cfg.tracerProvider != nil || cfg.meterProvider != nil {
